@@ -147,3 +147,14 @@ Fresh post-edit checks (macOS):
 | `.dSYM` bundles (`target/debug/deps/*.dSYM`) | 0 |
 
 NOT RUN: full workspace `cargo test`, Linux/Windows CI (covered by GitHub PR checks), live packaged Aside turn.
+
+### Cross-Model Pre-PR Review (Round 1, 2026-12-29, `anthropic/claude-opus-5-6`)
+
+- **Reviewed code HEAD:** `8810e2b1ef` (base `52ab93e2ca`)
+- **Verdict:** `APPROVE` (0 P0, 0 P1, 3 P2, 3 P3)
+- **Confirmed:** `aside_turns.rs` (`is_unrestricted`) untouched; `provider.update { shareActiveThreadMcp: true }` approval gate intact even in full access; fail-closed on malformed strings and non-Aside drivers; `entries.rs` config/bool parity; explicit `"false"` persistence in `provider.rs` and `AsideDetailsFields.tsx`; zero edits in excluded paths.
+- **Fix-forward notes (P2/P3, non-blocking, tracked for parity review):**
+  - P2-1: `provider.add` for a new Aside instance leaves `shareActiveThreadMcp` unset (default-ON); owner/parity review to confirm whether agent-added Aside accounts should default ON or save `"false"`.
+  - P2-2: Older Nightly (`goat2-v0.1.2-nightly.20261229.1`) Home clients send `null` on toggle-off, which clears the key rather than persisting `"false"` against a newer host; upgrading desktop resolves it.
+  - P2-3: `docs/DECISIONS.md` earlier bullet still notes off-by-default (update alongside companion Caller ID parity merge).
+  - P3-1..3: Corrupt non-string JSON resets accounts file to defaults; disk reopen / fence / `entries.rs` malformed-string tests; `control.json` / `mcp/docs.rs` default wording.
