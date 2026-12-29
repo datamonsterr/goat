@@ -42,28 +42,30 @@ const GENERATED_HEADER_LINES: u32 = 20;
 const COLLECT_LIMIT: usize = MAX_FINDINGS * 4;
 const MASK: &str = "[REDACTED]";
 
+const TOKEN_RULE_PATTERNS: [(&str, &str); 6] = [
+    (
+        "private-key",
+        r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----",
+    ),
+    ("cloud-access-key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    (
+        "forge-token",
+        r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20,})",
+    ),
+    ("chat-token", r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
+    ("api-secret-key", r"\bsk-[A-Za-z0-9_-]{20,}"),
+    (
+        "jwt",
+        r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
+    ),
+];
+
 /// Credential formats with a fixed shape: always a blocking finding.
 static TOKEN_RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
-    [
-        (
-            "private-key",
-            r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----",
-        ),
-        ("cloud-access-key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
-        (
-            "forge-token",
-            r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20,})",
-        ),
-        ("chat-token", r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
-        ("api-secret-key", r"\bsk-[A-Za-z0-9_-]{20,}"),
-        (
-            "jwt",
-            r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(id, pattern)| Regex::new(pattern).ok().map(|re| (id, re)))
-    .collect()
+    TOKEN_RULE_PATTERNS
+        .into_iter()
+        .filter_map(|(id, pattern)| Regex::new(pattern).ok().map(|re| (id, re)))
+        .collect()
 });
 
 /// apiKey = "...", password: '...': a long quoted literal assigned to a credential-named key.
@@ -93,6 +95,18 @@ fn optional_regex_is_match(re: &Option<Regex>, content: &str) -> bool {
     re.as_ref().is_some_and(|pattern| pattern.is_match(content))
 }
 
+fn all_rules_compiled() -> bool {
+    TOKEN_RULES.len() == TOKEN_RULE_PATTERNS.len()
+        && SECRET_ASSIGNMENT.is_some()
+        && JS_DEBUG_PRINT.is_some()
+        && JS_DEBUGGER.is_some()
+        && JS_FOCUSED.is_some()
+        && RUST_DBG.is_some()
+        && RUST_DEBUG_PRINT.is_some()
+        && PY_DEBUGGER.is_some()
+        && RB_DEBUGGER.is_some()
+}
+
 /// Scan one diff page: [scan], and incomplete when the page itself is cut, withholds files or
 /// continues on a next page.
 pub fn scan_page(page: &PullRequestDiffResult) -> PullRequestMergeProof {
@@ -108,6 +122,9 @@ pub fn scan_page(page: &PullRequestDiffResult) -> PullRequestMergeProof {
 /// Scan a unified diff (git or plain) for merge hazards.
 pub fn scan(patch: &str) -> PullRequestMergeProof {
     let mut scan = Scan::default();
+    if !all_rules_compiled() {
+        scan.complete = false;
+    }
     let mut consumed = 0usize;
     let mut lines = patch.split('\n').peekable();
     while let Some(raw) = lines.next() {
