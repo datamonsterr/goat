@@ -96,7 +96,7 @@ function listenerState(lan: LanConnectionsStatus | null): ListenerWait | null {
   if (lan.relayOnly === true && lan.mode !== "tailnet") return null;
   if (!lan.enabled && lan.mode !== "tailnet") return null;
   if (lan.direct === "failed") return { kind: "failed", message: lan.directError ?? "" };
-  return listenerAddress(lan.direct) !== null ? { kind: "listening" } : null;
+  return typeof lan.direct === "string" && listenerAddress(lan.direct) !== null ? { kind: "listening" } : null;
 }
 
 /**

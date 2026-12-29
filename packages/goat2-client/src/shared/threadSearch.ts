@@ -3,12 +3,11 @@
 const foldCharacters = (text: string) => text.replace(/ς/g, "σ").replace(/[‘’]/g, "'");
 
 function foldThreadSearchCase(text: string): string {
-  const normalized = text.normalize("NFC");
-  const lowered = foldCharacters(normalized.toLowerCase());
-  if (lowered.length === normalized.length) return lowered;
+  const lowered = foldCharacters(text.toLowerCase());
+  if (lowered.length === text.length) return lowered;
 
   const parts: string[] = [];
-  for (const character of normalized) {
+  for (const character of text) {
     // Lowercasing İ adds a combining dot. Drop that expansion to preserve source offsets.
     const loweredCharacter = foldCharacters(character.toLowerCase()).replace("i\u0307", "i");
     parts.push(loweredCharacter.length === character.length ? loweredCharacter : character);
@@ -34,8 +33,11 @@ function scanThreadSearchOccurrences(text: string, query: string, offsets?: numb
   return count;
 }
 
+// Normalizes to NFC before counting so in-thread Cmd+F counts match host FTS5/find.rs on macOS APFS NFD text
+// without shifting raw UTF-16 source offsets returned by findThreadSearchOccurrences.
 export function countThreadSearchOccurrences(text: string, query: string): number {
-  return scanThreadSearchOccurrences(text, query);
+  if (text.length === 0 || query.length === 0) return 0;
+  return scanThreadSearchOccurrences(text.normalize("NFC"), query.normalize("NFC"));
 }
 
 export function findThreadSearchOccurrences(text: string, query: string): number[] {

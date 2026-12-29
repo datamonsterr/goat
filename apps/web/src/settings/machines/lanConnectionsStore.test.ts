@@ -31,6 +31,9 @@ describe("waitForLanListener", () => {
     f.push(on("off"));
     await Promise.resolve();
     expect(result).toBeNull();
+    f.push(on(null as unknown as string));
+    await Promise.resolve();
+    expect(result).toBeNull();
     f.push(on("100.101.102.103:47021"));
     await wait;
     expect(result).toEqual({ kind: "listening" });

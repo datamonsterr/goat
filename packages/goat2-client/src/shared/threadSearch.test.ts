@@ -25,12 +25,22 @@ it("matches dotted capital I without changing source offsets", () => {
   expect(findThreadSearchOccurrences("Istanbul istanbul", "İSTANBUL")).toEqual([0, 9]);
 });
 
-it("normalizes Unicode to NFC so NFD Hangul and combining sequences match NFC queries", () => {
+it("normalizes Unicode to NFC when counting without shifting raw UTF-16 highlight offsets", () => {
   const nfdHangul = "한글".normalize("NFD");
   expect(countThreadSearchOccurrences(nfdHangul, "한글")).toBe(1);
   expect(countThreadSearchOccurrences("한글", nfdHangul)).toBe(1);
-  expect(findThreadSearchOccurrences(nfdHangul, "한글")).toEqual([0]);
   expect(countThreadSearchOccurrences("cafe\u0301 CAFÉ", "café")).toBe(2);
+
+  // Highlight offsets apply directly to the original DOM string, so NFD prefixes must not shift later offsets.
+  const nfdPrefix = `${nfdHangul} needle`;
+  const nfdOffsets = findThreadSearchOccurrences(nfdPrefix, "needle");
+  expect(nfdOffsets).toEqual([nfdPrefix.indexOf("needle")]);
+  expect(nfdPrefix.slice(nfdOffsets[0]!, nfdOffsets[0]! + "needle".length)).toBe("needle");
+
+  const nfdLatin = "cafe\u0301 needle";
+  const latinOffsets = findThreadSearchOccurrences(nfdLatin, "needle");
+  expect(latinOffsets).toEqual([nfdLatin.indexOf("needle")]);
+  expect(nfdLatin.slice(latinOffsets[0]!, latinOffsets[0]! + "needle".length)).toBe("needle");
 });
 
 it("keeps counts accurate across large text, unmatched surrogates, and folding edges", () => {
