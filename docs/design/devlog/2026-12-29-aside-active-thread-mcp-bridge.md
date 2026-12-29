@@ -95,3 +95,55 @@ NOT RUN: the independent review of the finished code. The coordinator runs it on
 - Tools only for outside clients (`mailbox.register`, `mailbox.read`, `mailbox.wait`, `thread.replies_inbox`) are refused
   while the client acts as the thread, as they are for any thread.
 - `shareActiveThreadMcp` cannot be changed on another machine through `provider.update`. Settings can.
+
+## Addendum (2026-12-29): Default `shareActiveThreadMcp` to ON
+
+Per direct owner instruction (JUN, 2026-12-29), `shareActiveThreadMcp` for Aside accounts is changed from off-by-default
+to **ON-by-default** (explicit `"false"` to opt out):
+
+- **Baseline:** `52ab93e2ca` (`origin/goat2`).
+- **Branch:** `fix/aside-share-active-thread-default-on`.
+- **Behavior change:**
+  - `crates/goat2-host-engines/src/providers/settings.rs`: `shares_active_thread_mcp("aside", config)` returns `true` when
+    `ASIDE_SHARE_ACTIVE_THREAD_MCP` is absent or equals `"true"` (case-insensitive trimmed), and fails closed (`false`)
+    when set to `"false"` or any malformed string. Always `false` for non-Aside drivers.
+  - `crates/goat2-host-engines/src/providers/entries.rs`: excludes `ASIDE_SHARE_ACTIVE_THREAD_MCP` from the raw `"true"`
+    pass and inserts it into `ServerProviderEntry.config` iff `shares_active_thread_mcp(&instance.driver, &instance.config)`
+    is `true` (mirroring `USE_SYSTEM_LOGIN`), keeping `entry.config.contains("shareActiveThreadMcp") == entry.share_active_thread_mcp`
+    consistent before the key is ever saved.
+  - `crates/goat2-host-control-runtime/src/control/provider.rs`: `patch_own_instance` writes `"false"` instead of `None`
+    when `provider.update { shareActiveThreadMcp: false }` is called, so turning it off persists and does not silently
+    revert to default-ON.
+  - `apps/web/src/providers/AsideDetailsFields.tsx`: toggling off sends `"false"` instead of `null`.
+  - Mobile apps (`apps/mobile-ios/`, `apps/mobile-android/`) require no code edits because they read
+    `entry.shareActiveThreadMcp` directly from the host.
+- **Unchanged security boundaries:**
+  - `crates/goat2-host-ports/src/mcp/aside_turns.rs` (`is_unrestricted`: `FullAccess` + all 18 `AUTH_STANDARD_CLIENT_SCOPES`)
+    is untouched.
+  - The explicit human approval gate for `provider.update { shareActiveThreadMcp: true }` (even in full access) is
+    untouched.
+  - Zero edits in `crates/goat2-host-core/src`, `crates/goat2-aside-acp/`, `apps/mobile-ios/`, or `apps/mobile-android/`.
+- **Note:** `docs/DECISIONS.md` (earlier 2026-12-29 bullet noting off-by-default) is superseded by this decision.
+
+### Verification Proofs (default-ON addendum)
+
+Red -> green verified before implementation:
+- `aside_shares_active_thread_by_default_and_fails_closed_on_false_or_invalid` failed on baseline (`0 passed; 1 failed`), then passed after edits.
+- `AsideDetailsFields.test.tsx` toggle-off assertion failed on baseline (expected `"false"`, received `null`), then passed after edits.
+
+Fresh post-edit checks (macOS):
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all -- --check` | exit 0 |
+| `cargo clippy --locked --all-targets -p goat2-host-engines -p goat2-host-control-runtime -p goat2-host -- -D warnings` | exit 0 |
+| `RUST_TEST_THREADS=4 cargo test --locked -p goat2-host-engines` | 533 passed (525 unit + 8 integration), 0 failed |
+| `RUST_TEST_THREADS=4 cargo test --locked -p goat2-host-control-runtime` | 17 passed, 0 failed |
+| `RUST_TEST_THREADS=4 cargo test --locked -p goat2-host --test mcp_aside_thread_bridge --test provider_accounts_mcp` | 17 passed (8 + 9), 0 failed |
+| `pnpm --filter @goat2/web typecheck` | exit 0 |
+| `pnpm --filter @goat2/web exec vitest run src/providers/AsideDetailsFields.test.tsx` | 15 passed, 0 failed |
+| `pnpm check:ratchets` | exit 0 (0 regressions) |
+| `python3 scripts/check-layers.py --manifests` | ok, 80 crates, 0 without a layer, 0 layer violations |
+| `.dSYM` bundles (`target/debug/deps/*.dSYM`) | 0 |
+
+NOT RUN: full workspace `cargo test`, Linux/Windows CI (covered by GitHub PR checks), live packaged Aside turn.

@@ -1,5 +1,5 @@
-//! The opt-in that lets Aside's one registered goat2 MCP server act as the running Aside thread: whole host, real HTTP
-//! `/mcp`, a client token as Aside has it.
+//! The setting (on by default) that lets Aside's one registered goat2 MCP server act as the running Aside thread:
+//! whole host, real HTTP `/mcp`, a client token as Aside has it.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
@@ -271,15 +271,21 @@ fn report(summary: &str) -> Value {
 }
 
 #[tokio::test]
-async fn off_by_default_a_full_access_client_stays_outside_during_an_aside_turn() {
+async fn on_by_default_and_turning_off_persists_false_until_re_enabled() {
     let rig = Rig::new().await;
     let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
-    let _thread = rig.start("aside", "off").await;
-    rig.is_outside(&token, "never turned on").await;
-    rig.share(Some("false")).await;
-    rig.is_outside(&token, "saved as false").await;
+    let saved_value = || {
+        rig.host
+            .provider_registry()
+            .instance("aside")
+            .unwrap()
+            .config
+            .get("shareActiveThreadMcp")
+            .cloned()
+    };
+    assert_eq!(saved_value(), None, "key starts unset");
 
-    // What Settings shows.
+    // What Settings shows before the key is ever saved.
     let _list = rig.host.watch_providers();
     let shown = |on: bool| {
         let entry = rig
@@ -291,16 +297,44 @@ async fn off_by_default_a_full_access_client_stays_outside_during_an_aside_turn(
             (entry.share_active_thread_mcp, named) == (on, on)
         })
     };
+    eventually("unset is shown as on", || shown(true)).await;
+
+    // Default-on shares the active Aside thread immediately for an unrestricted full-access token.
+    let worker = rig.worker("default-on").await;
+    let ok = rig
+        .call(&token, "thread.report_result", report("default-on"))
+        .await;
+    assert_eq!(ok["status"], "ok", "{ok}");
+    assert_eq!(
+        rig.host.runtime_of(&worker).unwrap().report.unwrap().1,
+        "default-on"
+    );
+
+    // Turning off via Settings persists "false", stops sharing immediately, and stays off.
+    rig.share(Some("false")).await;
+    assert_eq!(saved_value().as_deref(), Some("false"));
     eventually("false is shown as off", || shown(false)).await;
+    rig.is_outside(&token, "saved as false").await;
+
+    // Turning back on via Settings persists "true" and re-enables sharing.
     rig.share(Some("true")).await;
-    eventually("on is shown", || shown(true)).await;
+    assert_eq!(saved_value().as_deref(), Some("true"));
+    eventually("true is shown as on", || shown(true)).await;
+    let ok = rig
+        .call(&token, "thread.report_result", report("re-enabled"))
+        .await;
+    assert_eq!(ok["status"], "ok", "{ok}");
+    assert_eq!(
+        rig.host.runtime_of(&worker).unwrap().report.unwrap().1,
+        "re-enabled"
+    );
+    rig.finish(&worker).await;
 }
 
 #[tokio::test]
 async fn turned_on_the_client_is_the_aside_thread_until_its_turn_ends() {
     let rig = Rig::new().await;
     let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
-    rig.share(Some("true")).await;
     rig.is_outside(&token, "no turn runs").await;
 
     let thread = rig.start("aside", "on").await;
@@ -501,7 +535,7 @@ async fn a_kept_grant_ends_with_the_turn_the_token_and_the_setting() {
         .aside_turn_grant(&client)
         .expect("the thread's grant");
     assert_eq!(reason(&kept).await.unwrap().thread_id, thread);
-    rig.share(None).await;
+    rig.share(Some("false")).await;
     assert_eq!(
         reason(&kept).await.unwrap_err(),
         "thread_credential_required"
@@ -548,20 +582,50 @@ async fn only_a_person_turns_it_on() {
         "{refused}"
     );
 
-    // An agent in full access is asked about too.
+    let saved = || {
+        rig.host
+            .provider_registry()
+            .instance("aside")
+            .unwrap()
+            .config
+            .get("shareActiveThreadMcp")
+            .cloned()
+    };
+    assert_eq!(saved(), None);
+
+    // An agent in full access can turn it off; that persists "false" and stays off (does not revert to default-on).
     let thread = rig.start("codex", "agent").await;
     let agent = agent_token(&rig.codex, &thread);
-    let asked = rig.call(&agent, "provider.update", set(true, "b")).await;
-    assert_eq!(asked["status"], "needs_human", "{asked}");
-    let shares = || {
-        let account = rig.host.provider_registry().instance("aside").unwrap();
-        account.config.contains_key("shareActiveThreadMcp")
-    };
-    assert!(!shares());
-
-    rig.share(Some("true")).await;
-    assert!(shares());
     let off = rig.call(&agent, "provider.update", set(false, "c")).await;
     assert_eq!(off["value"]["shareActiveThreadMcp"], false, "{off}");
-    assert!(!shares());
+    assert_eq!(saved().as_deref(), Some("false"));
+
+    // Confirm sharing actually stopped and stays off during an active Aside turn.
+    let aside_thread = rig.start("aside", "after-off").await;
+    rig.is_outside(&token, "turned off via provider.update")
+        .await;
+
+    // Turning it back on through provider.update still asks a person, in full access too, and leaves "false" intact.
+    let asked = rig.call(&agent, "provider.update", set(true, "b")).await;
+    assert_eq!(asked["status"], "needs_human", "{asked}");
+    assert_eq!(saved().as_deref(), Some("false"));
+    rig.is_outside(&token, "still off while awaiting approval")
+        .await;
+
+    // Turning it back on via Settings persists "true" and re-enables sharing.
+    rig.share(Some("true")).await;
+    assert_eq!(saved().as_deref(), Some("true"));
+    let listed = rig
+        .call(
+            &token,
+            "task.create",
+            json!({
+                "task": "after-re-enable",
+                "target": { "providerInstanceId": "codex", "model": "test-model" },
+                "clientRequestId": "re-enabled-child",
+            }),
+        )
+        .await;
+    assert_eq!(listed["status"], "ok", "{listed}");
+    rig.finish(&aside_thread).await;
 }
