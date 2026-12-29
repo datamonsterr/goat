@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { closeSync, mkdirSync, openSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,7 +16,9 @@ import {
   SWAP_HELPER_SCRIPT,
   UpdateDiskSpaceError,
   verifyPreparedHandleIntact,
+  SWAP_HELPER_LOG_FILENAME,
   type InPlaceUpdateRequest,
+  type PreparedUpdateHandle,
 } from "./applyVerifiedUpdate.ts";
 import { detectUpdateEnvironment } from "./detectUpdateEnvironment.ts";
 import {
@@ -83,6 +85,44 @@ async function makeMacUpdateFixture(artifact = "GOAT-2-nightly-1.2.0-darwin-arm6
     env: { PATH: "/usr/bin:/bin" },
   };
   return { root, appsDir, target, updatesDir, downloadedFile, request };
+}
+
+/** What the user manager does to an ExecStart argument (systemd.service(5), "Command lines"): "$$" is "$", an unset "${NAME}" is "". */
+function expandLikeSystemd(arg: string): string {
+  return arg.replace(/\$\$|\$\{[A-Za-z0-9_]+\}/gu, (found) => (found === "$$" ? "$" : ""));
+}
+
+function systemdUserManagerMissing(): string | false {
+  if (process.platform !== "linux") return "needs Linux";
+  const probe = spawnSync("systemd-run", ["--user", "--quiet", "--collect", "--wait", "/bin/true"], { timeout: 10_000 });
+  return probe.status === 0 ? false : "needs a running systemd user manager";
+}
+
+/** A staged update ready to hand to systemd-run while the app still runs. The install path holds a "$". */
+async function systemdHandoffFixture() {
+  const root = await tempDir("update-systemd-$HOME-");
+  const stagingDir = join(root, "staging");
+  const targetPath = join(root, "app.AppImage");
+  const stagedPath = join(root, "new.AppImage");
+  await mkdir(stagingDir);
+  await writeFile(targetPath, "old", { mode: 0o755 });
+  await writeFile(stagedPath, "new", { mode: 0o755 });
+  const manifest = await computeTreeManifestSha256(stagedPath);
+  const app = spawn("sleep", ["60"], { stdio: "ignore" });
+  cleanups.push(() => { app.kill(); });
+  const handle: PreparedUpdateHandle = {
+    version: "2", downloadedFile: stagedPath, method: "linux-appimage", targetPath,
+    targetDevIno: await lstat(targetPath), stagedPath, stagedDevIno: await lstat(stagedPath), stagingDir,
+    backupPath: join(root, "backup"), keepBackup: false, relaunchKind: "exec", relaunchPath: targetPath, oldRelaunchPath: targetPath,
+    expectedSealSha256: manifest, expectedTreeManifestSha256: manifest, preStaged: true,
+    preparedAtMs: Date.now(), releaseStagingClaim: () => {},
+  };
+  const request: InPlaceUpdateRequest = {
+    platform: "linux", downloadedFile: stagedPath, updatesDir: root, processId: app.pid as number,
+    isPackaged: true, execPath: targetPath, waitSeconds: 7, stayClosed: true,
+    env: { XDG_RUNTIME_DIR: process.env["XDG_RUNTIME_DIR"] ?? root, PATH: process.env["PATH"] },
+  };
+  return { root, stagingDir, targetPath, app, handle, request };
 }
 
 describe("Slice U1 — Pre-staging, swap.lock, TOCTOU & Cross-OS", () => {
@@ -471,6 +511,41 @@ describe("Slice U1 — Pre-staging, swap.lock, TOCTOU & Cross-OS", () => {
     });
     assert.equal(result.kind, "helper-spawned");
     if (result.kind === "helper-spawned") assert.equal(result.helperPid, 77777);
+  });
+
+  it("the helper script and its arguments survive systemd's ExecStart expansion", async () => {
+    const f = await systemdHandoffFixture();
+    let received: readonly string[] = [];
+    await handoffPreparedUpdate(f.handle, f.request, {
+      execFile: async () => ({ stdout: "", stderr: "" }), pathExists: async () => true,
+      spawnDetached: async (file, args) => {
+        assert.equal(file, "systemd-run");
+        received = args.slice(args.indexOf("/bin/sh") + 1).map(expandLikeSystemd);
+        await writeFile(join(f.stagingDir, "helper.ready"), `${received[18]}:77777`);
+        return 99999;
+      },
+    });
+    assert.deepEqual(received.slice(0, 3), ["-c", SWAP_HELPER_SCRIPT, "goat2-update-helper"]);
+    assert.equal(received[4], f.targetPath, "a $ in the install path is kept");
+    assert.equal(received[12], "7", "the wait limit");
+  });
+
+  it("swaps the app through a real systemd user unit", { skip: systemdUserManagerMissing() }, async () => {
+    const f = await systemdHandoffFixture();
+    let unitEnded: Promise<unknown> = Promise.resolve();
+    const result = await handoffPreparedUpdate(f.handle, f.request, {
+      execFile: async () => ({ stdout: "", stderr: "" }), pathExists: async () => true,
+      spawnDetached: async (file, args) => {
+        // --wait: this client exits when the helper's unit has ended.
+        const client = spawn(file, ["--wait", ...args], { env: process.env, stdio: "ignore" });
+        unitEnded = new Promise((resolve, reject) => client.once("exit", resolve).once("error", reject));
+        return client.pid as number;
+      },
+    });
+    assert.equal(result.kind, "helper-spawned");
+    f.app.kill();
+    await unitEnded;
+    assert.equal(await readFile(f.targetPath, "utf8"), "new", await readFile(join(f.root, SWAP_HELPER_LOG_FILENAME), "utf8"));
   });
 
   it("P1#3: handoffPreparedUpdate resolves real helper PID from helper.ready (not transient systemd-run PID) and fails closed if missing", async () => {
