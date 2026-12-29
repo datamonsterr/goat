@@ -48,14 +48,14 @@ Decomposed without editing `crates/goat2-host-core/src/core/mod.rs`:
 
 - `crates/goat2-host-core/src/mcp/completion_gate.rs` (256L): production completion gate logic + `dispatch` and `RemoteDispatchService::lock_state` deduplication helpers.
 - `crates/goat2-host-core/src/mcp/completion_gate/tests.rs` (84L): extracted unit tests via `#[cfg(test)] #[path = "completion_gate/tests.rs"] mod tests;`.
-- `crates/goat2-host-core/src/mcp/completion_gate/restart_tests.rs` (814L): extracted restart/goal integration tests via `#[cfg(test)] #[path = "completion_gate/restart_tests.rs"] mod restart_tests;`.
+- `crates/goat2-host-core/src/mcp/completion_gate/restart_tests.rs` (815L): extracted restart/goal integration tests via `#[cfg(test)] #[path = "completion_gate/restart_tests.rs"] mod restart_tests;`.
 
 ## Replacement Check
 
 - 0 duplicate copies remaining of any deduplicated helper (`stop_and_drain_bot_thread`, `ArchivedRoutines::extend_paused_tasks`, `list_notes_reply`, `ask_guarded_stop`, `mark_pending_stopped`, `lock_waiters`/`lock_wait_mode`/`lock_promoted_waits`/`any_waiter`, `begin_actor_delete`, `settle_cell_journal_after_delete`, `cleanup_deleted_thread`, `delete_thread_dispatch`, `dispatch`, `lock_state`).
 - Every modified/new file is <= 1,000 lines (range: 46L–832L).
 
-## Verification
+## Verification (fresh on code tip `8966af53d37`)
 
 - `cargo fmt --all -- --check`: PASS
 - `CARGO_BUILD_JOBS=2 cargo clippy --locked --all-targets -p goat2-host-core -- -D warnings`: PASS (0 warnings)
@@ -67,10 +67,10 @@ Decomposed without editing `crates/goat2-host-core/src/core/mod.rs`:
   - `host-core-src-lines`: `81087 -> 80924 / 81182` (`-163` net production lines)
   - `rust-production-unwrap-expect`: `1222 -> 1206 / 1610` (`-16`)
 - `python3 scripts/check-layers.py --manifests`: PASS (80 crates, 0 without a layer, 0 layer violations)
-- `node scripts/check-discipline.ts origin/goat2 HEAD`: pending commit
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: PASS (0 findings)
 - `.dSYM` check (`ls target/debug/deps/*.dSYM 2>/dev/null | wc -l`): `0`
-- `NOT RUN: cargo test -p goat2-host` (sandbox `cc-15` lacks `libssl-dev` / `pkg-config` OpenSSL headers for `openssl-sys`).
+- `NOT RUN: cargo test -p goat2-host` (Linux sandbox lacks `libssl-dev` / `pkg-config` OpenSSL headers for `openssl-sys`).
 
 ## Pre-PR Review
 
-- Pending independent cross-model C4 review (`anthropic/claude-opus-5-6`, high effort).
+- **Independent C4 Review R1** (`anthropic/claude-opus-5-6`, high reasoning effort, on `8966af53d37`): **PASS** — 0 P0, 0 P1, 0 P2 findings. Confirmed strict write scope, semantic equivalence across all deduplicated helpers, preserved lock acquisition ordering (`purge_changes` -> `lock_bot_lifecycle` -> `RECEIPTS_LOCK`, `wake_admission` -> `fence`, `sessions` -> `retiring_engines`, `BOT_LIFECYCLE_LOCKS`), preserved visibility/APIs, Replacement Check (0 duplicates remaining in scope), 0 deleted tests, and GOAT 1 parity. P3 devlog updates (line count, discipline/review status, removing machine identifier) applied here.
