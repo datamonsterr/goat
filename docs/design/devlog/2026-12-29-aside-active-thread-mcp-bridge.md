@@ -106,7 +106,10 @@ to **ON-by-default** (explicit `"false"` to opt out):
 - **Behavior change:**
   - `crates/goat2-host-engines/src/providers/settings.rs`: `shares_active_thread_mcp("aside", config)` returns `true` when
     `ASIDE_SHARE_ACTIVE_THREAD_MCP` is absent or equals `"true"` (case-insensitive trimmed), and fails closed (`false`)
-    when set to `"false"` or any malformed string. Always `false` for non-Aside drivers.
+    when set to `"false"` or any malformed string. Always `false` for non-Aside drivers. In `apply_config`, a `None` or
+    empty/whitespace patch for `shareActiveThreadMcp` on `driver == "aside"` persists `"false"` instead of deleting the
+    key, so older Web/Home clients (`v0.1.2-nightly.20261229.1`, `v0.1.2` Stable) that send `null` on toggle-off still
+    turn sharing off against a new host.
   - `crates/goat2-host-engines/src/providers/entries.rs`: excludes `ASIDE_SHARE_ACTIVE_THREAD_MCP` from the raw `"true"`
     pass and inserts it into `ServerProviderEntry.config` iff `shares_active_thread_mcp(&instance.driver, &instance.config)`
     is `true` (mirroring `USE_SYSTEM_LOGIN`), keeping `entry.config.contains("shareActiveThreadMcp") == entry.share_active_thread_mcp`
@@ -123,12 +126,18 @@ to **ON-by-default** (explicit `"false"` to opt out):
   - The explicit human approval gate for `provider.update { shareActiveThreadMcp: true }` (even in full access) is
     untouched.
   - Zero edits in `crates/goat2-host-core/src`, `crates/goat2-aside-acp/`, `apps/mobile-ios/`, or `apps/mobile-android/`.
-- **Note:** `docs/DECISIONS.md` (earlier 2026-12-29 bullet noting off-by-default) is superseded by this decision.
+- **Docs & catalog sync:** Updated `docs/DECISIONS.md` and `crates/goat2-host-mcp-catalog/src/catalog/control.json`
+  (`provider.update` guide and `shareActiveThreadMcp` property description) to document ON-by-default and explicit
+  `"false"` / legacy `null` opt-out.
+- **Release note (upgrade behavior):** Users who previously turned off `shareActiveThreadMcp` on an older build may see
+  it ON after updating, because the previous implementation deleted the config key on toggle-off and cannot be
+  distinguished from an unset default. Toggling it off again persists `"false"` (including from older Web/Home clients
+  sending `null`).
 
 ### Verification Proofs (default-ON addendum)
 
 Red -> green verified before implementation:
-- `aside_shares_active_thread_by_default_and_fails_closed_on_false_or_invalid` failed on baseline (`0 passed; 1 failed`), then passed after edits.
+- `aside_shares_active_thread_by_default_and_fails_closed_on_false_or_invalid` failed on baseline (`0 passed; 1 failed`), then passed after edits; also failed on legacy `null` assertion before updating `apply_config` (`left: None, right: Some("false")`), then passed after.
 - `AsideDetailsFields.test.tsx` toggle-off assertion failed on baseline (expected `"false"`, received `null`), then passed after edits.
 
 Fresh post-edit checks (macOS):
@@ -136,10 +145,11 @@ Fresh post-edit checks (macOS):
 | Check | Result |
 |---|---|
 | `cargo fmt --all -- --check` | exit 0 |
-| `cargo clippy --locked --all-targets -p goat2-host-engines -p goat2-host-control-runtime -p goat2-host -- -D warnings` | exit 0 |
+| `cargo clippy --locked --all-targets -p goat2-host-engines -p goat2-host-control-runtime -p goat2-host-mcp-catalog -p goat2-host -- -D warnings` | exit 0 |
 | `RUST_TEST_THREADS=4 cargo test --locked -p goat2-host-engines` | 533 passed (525 unit + 8 integration), 0 failed |
 | `RUST_TEST_THREADS=4 cargo test --locked -p goat2-host-control-runtime` | 17 passed, 0 failed |
-| `RUST_TEST_THREADS=4 cargo test --locked -p goat2-host --test mcp_aside_thread_bridge --test provider_accounts_mcp` | 17 passed (8 + 9), 0 failed |
+| `RUST_TEST_THREADS=4 cargo test --locked -p goat2-host-mcp-catalog` | 45 passed (39 unit + 6 integration), 0 failed |
+| `RUST_TEST_THREADS=4 cargo test --locked -p goat2-host --test mcp_aside_thread_bridge --test provider_accounts_mcp` | 18 passed (9 + 9), 0 failed |
 | `pnpm --filter @goat2/web typecheck` | exit 0 |
 | `pnpm --filter @goat2/web exec vitest run src/providers/AsideDetailsFields.test.tsx` | 15 passed, 0 failed |
 | `pnpm check:ratchets` | exit 0 (0 regressions) |
@@ -153,8 +163,8 @@ NOT RUN: full workspace `cargo test`, Linux/Windows CI (covered by GitHub PR che
 - **Reviewed code HEAD:** `8810e2b1ef` (base `52ab93e2ca`)
 - **Verdict:** `APPROVE` (0 P0, 0 P1, 3 P2, 3 P3)
 - **Confirmed:** `aside_turns.rs` (`is_unrestricted`) untouched; `provider.update { shareActiveThreadMcp: true }` approval gate intact even in full access; fail-closed on malformed strings and non-Aside drivers; `entries.rs` config/bool parity; explicit `"false"` persistence in `provider.rs` and `AsideDetailsFields.tsx`; zero edits in excluded paths.
-- **Fix-forward notes (P2/P3, non-blocking, tracked for parity review):**
+- **Fix-forward notes (P2/P3):**
   - P2-1: `provider.add` for a new Aside instance leaves `shareActiveThreadMcp` unset (default-ON); owner/parity review to confirm whether agent-added Aside accounts should default ON or save `"false"`.
-  - P2-2: Older Nightly (`goat2-v0.1.2-nightly.20261229.1`) Home clients send `null` on toggle-off, which clears the key rather than persisting `"false"` against a newer host; upgrading desktop resolves it.
-  - P2-3: `docs/DECISIONS.md` earlier bullet still notes off-by-default (update alongside companion Caller ID parity merge).
-  - P3-1..3: Corrupt non-string JSON resets accounts file to defaults; disk reopen / fence / `entries.rs` malformed-string tests; `control.json` / `mcp/docs.rs` default wording.
+  - P2-2 (**resolved in parity round**): `apply_config` now persists `"false"` on `None`/empty for Aside's `shareActiveThreadMcp`, so older Nightly/Stable Home clients sending `null` on toggle-off still turn sharing off on a new host.
+  - P2-3 (**resolved in parity round**): Updated `docs/DECISIONS.md` and `crates/goat2-host-mcp-catalog/src/catalog/control.json` to match ON-by-default.
+  - P3-1..3: Corrupt non-string JSON resets accounts file to defaults; disk reopen / fence / `entries.rs` malformed-string tests; `mcp/docs.rs` default wording.

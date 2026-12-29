@@ -332,6 +332,54 @@ async fn on_by_default_and_turning_off_persists_false_until_re_enabled() {
 }
 
 #[tokio::test]
+async fn legacy_null_toggle_off_persists_false_and_stops_sharing() {
+    let rig = Rig::new().await;
+    let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
+    let saved_value = || {
+        rig.host
+            .provider_registry()
+            .instance("aside")
+            .unwrap()
+            .config
+            .get("shareActiveThreadMcp")
+            .cloned()
+    };
+    let _list = rig.host.watch_providers();
+    let shown = |on: bool| {
+        let entry = rig
+            .host
+            .current_providers()
+            .and_then(|list| list.into_iter().find(|e| e.driver == "aside"));
+        entry.is_some_and(|entry| {
+            let named = entry.config.iter().any(|key| key == "shareActiveThreadMcp");
+            (entry.share_active_thread_mcp, named) == (on, on)
+        })
+    };
+
+    let worker = rig.worker("legacy-null").await;
+    let ok = rig
+        .call(&token, "thread.report_result", report("before-null"))
+        .await;
+    assert_eq!(ok["status"], "ok", "{ok}");
+
+    // Older Web/Home clients (e.g. v0.1.2-nightly.20261229.1) send null when toggling off.
+    rig.share(None).await;
+    assert_eq!(saved_value().as_deref(), Some("false"));
+    eventually("legacy null is shown as off", || shown(false)).await;
+    rig.is_outside(&token, "legacy null toggle-off").await;
+
+    // Turning back on with "true" re-enables sharing.
+    rig.share(Some("true")).await;
+    assert_eq!(saved_value().as_deref(), Some("true"));
+    eventually("re-enabled after legacy null", || shown(true)).await;
+    let ok = rig
+        .call(&token, "thread.report_result", report("after-re-enable"))
+        .await;
+    assert_eq!(ok["status"], "ok", "{ok}");
+    rig.finish(&worker).await;
+}
+
+#[tokio::test]
 async fn turned_on_the_client_is_the_aside_thread_until_its_turn_ends() {
     let rig = Rig::new().await;
     let (token, _) = rig.token(ClientTokenMode::FullAccess, None);

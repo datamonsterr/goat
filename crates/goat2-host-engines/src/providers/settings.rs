@@ -218,8 +218,10 @@ fn is_path_key(key: &str) -> bool {
 }
 
 /// The instance's config after `patch` (null removes a key, an empty value clears it as v1's
-/// form does), checked for this driver. `default_instance`: the instance whose id is the
-/// driver kind, which always uses the provider's own home (no `shadowHomePath`).
+/// form does — except for Aside's `shareActiveThreadMcp`, which defaults ON when unset so legacy
+/// null/empty toggle-off persists `"false"`), checked for this driver. `default_instance`: the
+/// instance whose id is the driver kind, which always uses the provider's own home (no
+/// `shadowHomePath`).
 pub fn apply_config(
     driver: &str,
     default_instance: bool,
@@ -230,7 +232,11 @@ pub fn apply_config(
     for (key, value) in &patch.0 {
         let value = value.as_deref().map(str::trim).filter(|v| !v.is_empty());
         let Some(value) = value else {
-            next.remove(key);
+            if driver == "aside" && key == ASIDE_SHARE_ACTIVE_THREAD_MCP {
+                next.insert(key.clone(), "false".to_owned());
+            } else {
+                next.remove(key);
+            }
             continue;
         };
         if is_path_key(key) {

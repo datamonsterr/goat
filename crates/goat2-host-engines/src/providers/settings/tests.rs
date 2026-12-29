@@ -645,12 +645,33 @@ fn aside_shares_active_thread_by_default_and_fails_closed_on_false_or_invalid() 
         Some("false")
     );
     assert!(!shares_active_thread_mcp("aside", &off));
-    let cleared = apply_config("aside", true, &off, &patch(None)).unwrap();
-    assert!(!cleared.contains_key(ASIDE_SHARE_ACTIVE_THREAD_MCP));
-    assert!(
-        shares_active_thread_mcp("aside", &cleared),
-        "clearing reverts to default-on"
+    let cleared = apply_config("aside", true, &on, &patch(None)).unwrap();
+    assert_eq!(
+        cleared
+            .get(ASIDE_SHARE_ACTIVE_THREAD_MCP)
+            .map(String::as_str),
+        Some("false"),
+        "legacy null toggle-off must persist false"
     );
+    assert!(
+        !shares_active_thread_mcp("aside", &cleared),
+        "legacy null turns it off"
+    );
+    let emptied = apply_config("aside", true, &on, &patch(Some("   "))).unwrap();
+    assert_eq!(
+        emptied
+            .get(ASIDE_SHARE_ACTIVE_THREAD_MCP)
+            .map(String::as_str),
+        Some("false"),
+        "empty/whitespace toggle-off must persist false"
+    );
+    assert!(
+        !shares_active_thread_mcp("aside", &emptied),
+        "empty/whitespace turns it off"
+    );
+    // Non-aside drivers keep normal removal behavior on null without inserting an unsupported key.
+    let codex_cleared = apply_config("codex", true, &none, &patch(None)).unwrap();
+    assert!(!codex_cleared.contains_key(ASIDE_SHARE_ACTIVE_THREAD_MCP));
 
     // Case-insensitive trimmed "true" is on; malformed stored strings fail closed.
     let padded_true = BTreeMap::from([(
