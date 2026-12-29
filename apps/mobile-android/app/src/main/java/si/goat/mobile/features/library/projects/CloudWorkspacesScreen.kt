@@ -59,6 +59,13 @@ fun CloudWorkspacesScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel) { viewModel.refreshAccount() }
+    LaunchedEffect(viewModel, state.account.status, state.account.pendingApproval?.nodeId) {
+        if (state.account.status != CloudAccountStatus.AWAITING_APPROVAL) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(2_500L)
+            viewModel.refreshAccount()
+        }
+    }
     LaunchedEffect(viewModel, threadId) {
         if (threadId.isNotBlank()) viewModel.loadCloudRun(threadId)
     }
@@ -300,7 +307,8 @@ private fun AccountPanel(snapshot: CloudAccountSnapshot, callbacks: GoatAccountC
 private fun SignInPanel(snapshot: CloudAccountSnapshot, callbacks: GoatAccountCallbacks) {
     val tr = appCopy()
     val colors = GoatTheme.colors
-    val signingIn = snapshot.status == CloudAccountStatus.SIGNING_IN
+    val hasError = !snapshot.error.isNullOrBlank()
+    val signingIn = snapshot.status == CloudAccountStatus.SIGNING_IN && !hasError
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(
             onClick = callbacks.onSignIn,
@@ -320,6 +328,18 @@ private fun SignInPanel(snapshot: CloudAccountSnapshot, callbacks: GoatAccountCa
                 CloudAccountFormat.googleButtonLabel(signingIn),
                 style = MaterialTheme.typography.labelMedium,
             )
+        }
+        if (signingIn || hasError) {
+            val cancelLabel = stringResource(R.string.action_cancel)
+            TextButton(
+                onClick = callbacks.onCancelSignIn,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .semantics { contentDescription = cancelLabel },
+            ) {
+                Text(cancelLabel, color = colors.foregroundMuted, style = MaterialTheme.typography.labelMedium)
+            }
         }
         Text(
             CloudAccountFormat.SIGN_IN_HELPER,
