@@ -241,13 +241,121 @@ pub fn peer_rpc_audit_metadata(body: &PeerRpcBody) -> PeerRpcAuditMeta {
     }
 }
 
-/// Exhaustive classification of whether a [`PeerRpcBody`] is strictly read-only so high-frequency
-/// read-only UI polls do not trigger immediate `F_FULLFSYNC` barriers on every call while mutating
-/// or security-sensitive RPCs continue to flush durably.
-pub fn is_read_only_peer_rpc(
-    body: &PeerRpcBody,
-    is_mutating_panel: impl FnOnce(&ClientFrame) -> bool,
-) -> bool {
+/// Explicit fail-closed allowlist of strictly read-only `UiThreadPanel` frames.
+/// Any frame not listed here (including `TerminalClose`, `TerminalClear`, `VcsRefreshUpstream`,
+/// `RescanGlobalSkills`, writes, and future variants) defaults to `sync_now = true`.
+fn is_read_only_panel_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::WorkspaceListEntries { .. }
+            | ClientFrame::WorkspaceReadFile { .. }
+            | ClientFrame::WorkspaceGitStatus { .. }
+            | ClientFrame::WorkspaceSearchEntries { .. }
+            | ClientFrame::WorkspaceSearchContents { .. }
+            | ClientFrame::TerminalList { .. }
+            | ClientFrame::VcsCommits { .. }
+            | ClientFrame::VcsDiff { .. }
+            | ClientFrame::VcsPatch { .. }
+            | ClientFrame::VcsDiffFileContents { .. }
+            | ClientFrame::ListRefs { .. }
+            | ClientFrame::GitStatus { .. }
+            | ClientFrame::CheckpointRestore { dry_run: true, .. }
+            | ClientFrame::ForgeProviders { .. }
+            | ClientFrame::PullRequestList { .. }
+            | ClientFrame::PullRequestSearch { .. }
+            | ClientFrame::PullRequestGet { .. }
+            | ClientFrame::PullRequestCapabilities { .. }
+            | ClientFrame::PullRequestReviewerCandidates { .. }
+            | ClientFrame::PullRequestAssigneeCandidates { .. }
+            | ClientFrame::PullRequestMilestoneCandidates { .. }
+            | ClientFrame::PullRequestLabelCandidates { .. }
+            | ClientFrame::PullRequestBaseCandidates { .. }
+            | ClientFrame::PullRequestWorkflowRuns { .. }
+            | ClientFrame::PullRequestDeployments { .. }
+            | ClientFrame::PullRequestCheckLog { .. }
+            | ClientFrame::PullRequestTimeline { .. }
+            | ClientFrame::PullRequestViewedFiles { .. }
+            | ClientFrame::PullRequestDiff { .. }
+            | ClientFrame::PullRequestDiffFileContents { .. }
+            | ClientFrame::PullRequestLinkedThreads { .. }
+            | ClientFrame::ThreadPullRequest { .. }
+            | ClientFrame::IssueGet { .. }
+            | ClientFrame::IssueComments { .. }
+            | ClientFrame::IssueSearch { .. }
+            | ClientFrame::CodexHooks {
+                request: goat2_contracts::CodexHooksRequest::List { .. },
+                ..
+            }
+    )
+}
+
+/// Explicit fail-closed allowlist of strictly read-only `UiSettings` frames.
+/// Mutating and security-sensitive frames (including `SecretProviders::Set`/`Remove`/`Test`,
+/// `RescanGlobalSkills`, `UpdateSettings`, secret/bot/MCP/channel edits, and future variants)
+/// default to `sync_now = true`.
+fn is_read_only_settings_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::SubscribeSettings { .. }
+            | ClientFrame::SubscribeProviders { .. }
+            | ClientFrame::SubscribeStorageCleanup { .. }
+            | ClientFrame::SubscribeMemory { .. }
+            | ClientFrame::ForgeProviders { .. }
+            | ClientFrame::ForgeGithubApp {
+                action: goat2_contracts::ForgeGithubAppAction::Status,
+                ..
+            }
+            | ClientFrame::ComputerUsePermissions { .. }
+            | ClientFrame::ListComputerUseApps { .. }
+            | ClientFrame::MemoryListFiles { .. }
+            | ClientFrame::MemoryReadFile { .. }
+            | ClientFrame::MemorySearch { .. }
+            | ClientFrame::MemoryExternalSources { .. }
+            | ClientFrame::MemoryDreamPending { .. }
+            | ClientFrame::MemoryListHistoryRuns { .. }
+            | ClientFrame::MemoryEffectivePrompt { .. }
+            | ClientFrame::ListBots { .. }
+            | ClientFrame::ListSecrets { .. }
+            | ClientFrame::ListCodexThreads { .. }
+            | ClientFrame::ListScheduledTasks { .. }
+            | ClientFrame::ListWebhookDeliveries { .. }
+            | ClientFrame::SecretProviders {
+                request: goat2_contracts::SecretProvidersRequest::List
+                    | goat2_contracts::SecretProvidersRequest::WhereUsed { .. },
+                ..
+            }
+            | ClientFrame::SlackChannel {
+                request: goat2_contracts::SlackChannelOp::GetSettings
+                    | goat2_contracts::SlackChannelOp::ListChannels { .. },
+                ..
+            }
+            | ClientFrame::BotChannel {
+                request: goat2_contracts::BotChannelOp::ListConnections { .. }
+                    | goat2_contracts::BotChannelOp::GetConnection { .. }
+                    | goat2_contracts::BotChannelOp::ListScopes { .. }
+                    | goat2_contracts::BotChannelOp::ListSidecarSlots,
+                ..
+            }
+            | ClientFrame::CodexHooks {
+                request: goat2_contracts::CodexHooksRequest::List { .. },
+                ..
+            }
+    ) || matches!(
+        frame,
+        ClientFrame::DeviceSettings { request, .. } if !request.changes_setup()
+    ) || matches!(
+        frame,
+        ClientFrame::CloudAgent { request, .. } if !request.is_write()
+    ) || matches!(
+        frame,
+        ClientFrame::FleetRouting { request, .. } if !request.changes_setup()
+    )
+}
+
+/// Exhaustive fail-closed classification of whether a [`PeerRpcBody`] is strictly read-only so
+/// high-frequency read-only UI polls do not trigger immediate `F_FULLFSYNC` barriers on every call
+/// while mutating or security-sensitive RPCs continue to flush durably.
+pub fn is_read_only_peer_rpc(body: &PeerRpcBody) -> bool {
     match body {
         PeerRpcBody::UiNewThreadOptions {}
         | PeerRpcBody::UiListRefs { .. }
@@ -269,16 +377,16 @@ pub fn is_read_only_peer_rpc(
         | PeerRpcBody::QueueRead { .. }
         | PeerRpcBody::ProjectRead { .. }
         | PeerRpcBody::SurfaceRead { .. } => true,
-        PeerRpcBody::UiThreadPanel { frame, .. } => !is_mutating_panel(frame),
-        PeerRpcBody::UiSettings { frame } => {
-            !crate::remote_settings::is_mutating_settings_frame(frame)
-        }
-        PeerRpcBody::UiProjects { frame } => {
-            !crate::remote_projects::is_mutating_projects_frame(frame)
-        }
-        PeerRpcBody::UiProviderFlow { frame } => {
-            !crate::remote_settings::is_mutating_provider_flow_frame(frame)
-        }
+        PeerRpcBody::UiThreadPanel { frame, .. } => is_read_only_panel_frame(frame),
+        PeerRpcBody::UiSettings { frame } => is_read_only_settings_frame(frame),
+        PeerRpcBody::UiProjects { frame } => matches!(
+            frame.as_ref(),
+            ClientFrame::BrowseDirectory { .. } | ClientFrame::SubscribeProjects { .. }
+        ),
+        PeerRpcBody::UiProviderFlow { frame } => matches!(
+            frame.as_ref(),
+            ClientFrame::SearchAcpRegistry { .. } | ClientFrame::ListAcpRegistrySessions { .. }
+        ),
         PeerRpcBody::OpencodexChildLink { request } => matches!(
             request,
             goat2_contracts::opencodex_child_link::OpenCodexChildLinkRequest::Status {}
@@ -531,5 +639,72 @@ mod tests {
         assert_eq!(sr_meta.action, "surface_read:workspace.read");
         assert_eq!(sr_meta.target_thread_id.as_deref(), Some("thr_read_1"));
         assert_eq!(sr_meta.target_project_id.as_deref(), Some("prj_read_2"));
+    }
+
+    #[test]
+    fn read_only_peer_rpc_allowlist_fails_closed_on_security_sensitive_and_side_effect_frames() {
+        let secret_remove: ClientFrame = serde_json::from_value(json!({
+            "type": "secret_providers",
+            "reqId": "r1",
+            "clientRequestId": "c1",
+            "request": { "op": "remove", "id": "op-1", "revision": "rev-1" }
+        }))
+        .unwrap();
+        assert!(crate::remote_settings::is_mutating_settings_frame(
+            &secret_remove
+        ));
+        assert!(!is_read_only_peer_rpc(&PeerRpcBody::UiSettings {
+            frame: Box::new(secret_remove),
+        }));
+
+        let secret_list: ClientFrame = serde_json::from_value(json!({
+            "type": "secret_providers",
+            "reqId": "r2",
+            "clientRequestId": "c2",
+            "request": { "op": "list" }
+        }))
+        .unwrap();
+        assert!(is_read_only_peer_rpc(&PeerRpcBody::UiSettings {
+            frame: Box::new(secret_list),
+        }));
+
+        let term_close: ClientFrame = serde_json::from_value(json!({
+            "type": "terminal_close",
+            "reqId": "r3",
+            "clientRequestId": "c3",
+            "threadId": "thr_1",
+            "terminalId": "term_1"
+        }))
+        .unwrap();
+        assert!(!is_read_only_peer_rpc(&PeerRpcBody::UiThreadPanel {
+            frame: Box::new(term_close),
+            include_review_hunks: false,
+        }));
+
+        let vcs_refresh: ClientFrame = serde_json::from_value(json!({
+            "type": "vcs_refresh_upstream",
+            "reqId": "r4",
+            "clientRequestId": "c4",
+            "threadId": "thr_1",
+            "cwd": "/repo"
+        }))
+        .unwrap();
+        assert!(!is_read_only_peer_rpc(&PeerRpcBody::UiThreadPanel {
+            frame: Box::new(vcs_refresh),
+            include_review_hunks: false,
+        }));
+
+        let git_status: ClientFrame = serde_json::from_value(json!({
+            "type": "git_status",
+            "reqId": "r5",
+            "clientRequestId": "c5",
+            "threadId": "thr_1",
+            "cwd": "/repo"
+        }))
+        .unwrap();
+        assert!(is_read_only_peer_rpc(&PeerRpcBody::UiThreadPanel {
+            frame: Box::new(git_status),
+            include_review_hunks: false,
+        }));
     }
 }

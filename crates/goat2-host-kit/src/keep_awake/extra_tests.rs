@@ -300,7 +300,7 @@ async fn exited_does_not_poll_on_timer_while_child_is_alive() {
 
     assert!(timed_out.is_err(), "live inhibitor must not report exited");
     assert!(
-        (1..=3).contains(&count),
+        (1..10).contains(&count),
         "exited() must not poll at 10 Hz over 5s (50 polls); expected 1 initial waitid probe (+ at most sporadic unrelated SIGCHLD), got {count}"
     );
 

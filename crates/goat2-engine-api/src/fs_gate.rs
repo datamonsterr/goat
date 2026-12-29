@@ -729,10 +729,12 @@ pub fn is_not_responding(path: impl AsRef<Path>) -> bool {
     let now = Instant::now();
     let has_volume_stalls = {
         let folders = gate().lock();
-        if folders
-            .map
-            .get(path)
-            .is_some_and(|folder| folder.not_responding(now))
+        if let Some(folder) = folders.map.get(path)
+            && (folder.not_responding(now)
+                || folder
+                    .volume
+                    .as_ref()
+                    .is_some_and(|volume| folders.volume_not_responding(volume, now)))
         {
             return true;
         }

@@ -445,6 +445,62 @@ async fn permission_denied_parks_policy_checks_and_wakes_immediately_on_policy_w
     server.abort();
 }
 
+#[tokio::test(start_paused = true)]
+async fn policy_grant_racing_with_denial_is_not_swallowed_by_park() {
+    let lineage = LineageId {
+        n: 1,
+        id: uuid::Uuid::new_v4().to_string(),
+    };
+    let script = Script::default();
+    let routes = SwappableRaftDialer::with_dialer(Arc::new(script.clone()));
+    let allowed = tokio::sync::watch::Sender::new(std::collections::BTreeSet::<String>::new());
+    let dialer_for_policy = routes.clone();
+    let check = allowed.clone();
+    let raced = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _ = routes.policy.set(Box::new(move |machine| {
+        // Mirrors start_for_host: subscribe BEFORE reading state, then install watch.
+        let peers = check.subscribe();
+        dialer_for_policy.set_policy_watch(peers.clone());
+        let allows = peers.borrow().contains(machine);
+        if !allows && !raced.swap(true, Ordering::SeqCst) {
+            // Simulate a concurrent authorization grant landing right after this check evaluated
+            // `false` and before `ClusterTransport::call` inserts `DeniedRoute`.
+            check.send_modify(|set| {
+                set.insert(machine.to_owned());
+            });
+        }
+        allows.then_some(peers)
+    }));
+    let transport = Arc::new(ClusterTransport::new(
+        routes,
+        Some((1, lineage.clone())),
+        ControlTimings::relay(),
+    ));
+    transport.set_peers(&PeerRoles {
+        voters: [1, 2].into(),
+        learners: [].into(),
+    });
+
+    // First call returns PermissionDenied, but the pre-check watch already saw the racing grant.
+    let failed = send(&transport, &lineage).await.await.unwrap();
+    assert_eq!(
+        failed.unwrap_err(),
+        TransportError::Unreachable("automatic Raft peer not authorized".into())
+    );
+
+    // Without advancing time at all, the very next call MUST wake immediately and dial.
+    let call = send(&transport, &lineage).await;
+    assert!(
+        !script.is_idle(),
+        "concurrent policy grant during denial must never be swallowed into a 30s park"
+    );
+    let (near, far) = tokio::io::duplex(1 << 16);
+    script.next().send(Ok(Box::pin(near))).ok().unwrap();
+    let server = tokio::spawn(answer_as_voter(far, lineage.clone()));
+    assert!(matches!(call.await.unwrap(), Ok(RaftResponse::Reply(_))));
+    server.abort();
+}
+
 /// Audit #6 P1-3 + P0-1 liveness proof: a dialer that resolves its targets as `PenRaftDialer` does
 /// makes few Pen dials while `!member.online` and dials at once on `came_online`. A learner that returns
 /// unannounced catches up within 20 s, whenever in the probe interval it returns.

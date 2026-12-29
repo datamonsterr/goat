@@ -510,7 +510,18 @@ impl SwappableRaftDialer {
         }
     }
 
-    pub(super) fn denied_route_watch(&self) -> RouteWatch {
+    pub(super) fn route_watch(&self, machine: Option<&str>) -> io::Result<RouteWatch> {
+        self.route_watch_for_call(machine).map_err(|(err, _)| err)
+    }
+
+    /// Evaluates the outgoing route policy and snapshots all route/binding/policy watches **before**
+    /// calling `policy(machine)`. On `PermissionDenied`, returns the pre-check [`RouteWatch`] so
+    /// any concurrent authorization, binding, or route change during the policy check cannot be
+    /// swallowed by a post-check `borrow_and_update()`.
+    pub(super) fn route_watch_for_call(
+        &self,
+        machine: Option<&str>,
+    ) -> Result<RouteWatch, (io::Error, Option<RouteWatch>)> {
         let mut routes = self.routes.subscribe();
         routes.borrow_and_update();
         let mut bindings = self
@@ -521,42 +532,44 @@ impl SwappableRaftDialer {
         if let Some(watch) = &mut bindings {
             watch.borrow_and_update();
         }
-        let mut policy = self
+        let mut pre_policy = self
             .policy_watch
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
-        if let Some(watch) = &mut policy {
-            watch.borrow_and_update();
-        }
-        RouteWatch {
-            routes,
-            bindings,
-            policy,
-        }
-    }
-
-    pub(super) fn route_watch(&self, machine: Option<&str>) -> io::Result<RouteWatch> {
-        let routes = self.routes.subscribe();
-        let mut bindings = self
-            .binding_changes
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        if let Some(watch) = &mut bindings {
+        if let Some(watch) = &mut pre_policy {
             watch.borrow_and_update();
         }
         let policy = match (self.policy.get(), machine) {
-            (Some(check), Some(machine)) => {
-                let watch = check(machine).ok_or_else(|| {
-                    LocalRefusal::error(
-                        io::ErrorKind::PermissionDenied,
-                        "automatic Raft peer not authorized",
-                    )
-                })?;
-                self.set_policy_watch(watch.clone());
-                Some(watch)
-            }
+            (Some(check), Some(machine)) => match check(machine) {
+                Some(watch) => {
+                    self.set_policy_watch(watch.clone());
+                    Some(watch)
+                }
+                None => {
+                    // If `pre_policy` was absent before `check(machine)` ran and `check` just
+                    // installed `self.policy_watch` (via `access.subscribe_members()`, which
+                    // already snapshotted the pre-check generation), adopt it WITHOUT calling
+                    // `borrow_and_update()` so a concurrent membership change is not lost.
+                    let denied_policy = pre_policy.or_else(|| {
+                        self.policy_watch
+                            .read()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .clone()
+                    });
+                    return Err((
+                        LocalRefusal::error(
+                            io::ErrorKind::PermissionDenied,
+                            "automatic Raft peer not authorized",
+                        ),
+                        Some(RouteWatch {
+                            routes,
+                            bindings,
+                            policy: denied_policy,
+                        }),
+                    ));
+                }
+            },
             _ => None,
         };
         Ok(RouteWatch {
@@ -797,9 +810,13 @@ impl ClusterTransport {
 
     /// The route a call takes now. A peer whose route is another one than at the last call is
     /// dialled without waiting.
-    fn route(&self, target: NodeId, addr: &str) -> io::Result<RouteWatch> {
+    fn route(
+        &self,
+        target: NodeId,
+        addr: &str,
+    ) -> Result<RouteWatch, (io::Error, Option<RouteWatch>)> {
         let machine = self.identity.as_ref().map(|_| addr);
-        let now = self.routes.route_watch(machine)?;
+        let now = self.routes.route_watch_for_call(machine)?;
         let last = self
             .seen
             .lock()
@@ -866,25 +883,28 @@ impl ControlTransport for ClusterTransport {
                 "invalid automatic Raft route".into(),
             ));
         }
-        let parked = {
+        let (parked, wake_gate) = {
             let mut denied = self.denied.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(entry) = denied.get(&target) {
                 let same_addr = entry.addr == addr;
                 let invalidated = entry.watch.is_invalidated();
                 let due = tokio::time::Instant::now() >= entry.retry_after;
                 if same_addr && !invalidated && !due {
-                    Some(entry.why.clone())
+                    (Some(entry.why.clone()), false)
                 } else {
-                    if invalidated || !same_addr {
+                    let wake = invalidated || !same_addr;
+                    if wake {
                         denied.remove(&target);
-                        self.inner.retry_now(target);
                     }
-                    None
+                    (None, wake)
                 }
             } else {
-                None
+                (None, false)
             }
         };
+        if wake_gate {
+            self.inner.retry_now(target);
+        }
         if let Some(why) = parked {
             return Err(goat2_control::TransportError::Unreachable(why));
         }
@@ -906,53 +926,55 @@ impl ControlTransport for ClusterTransport {
                 }
                 guard
             }
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            Err((e, denied_watch)) if e.kind() == io::ErrorKind::PermissionDenied => {
                 let why = e.to_string();
                 self.seen
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .remove(&target);
-                let now = tokio::time::Instant::now();
-                let watch = self.routes.denied_route_watch();
-                let (first_denial, backoff) = {
-                    let mut denied = self.denied.lock().unwrap_or_else(|p| p.into_inner());
-                    match denied.get_mut(&target) {
-                        Some(existing) if existing.addr == addr => {
-                            let next = existing.backoff.saturating_mul(2).min(DENIED_MAX_BACKOFF);
-                            existing.why = why.clone();
-                            existing.watch = watch;
-                            existing.backoff = next;
-                            existing.retry_after = now + next;
-                            (false, next)
+                if let Some(watch) = denied_watch {
+                    let now = tokio::time::Instant::now();
+                    let (first_denial, backoff) = {
+                        let mut denied = self.denied.lock().unwrap_or_else(|p| p.into_inner());
+                        match denied.get_mut(&target) {
+                            Some(existing) if existing.addr == addr => {
+                                let next =
+                                    existing.backoff.saturating_mul(2).min(DENIED_MAX_BACKOFF);
+                                existing.why = why.clone();
+                                existing.watch = watch;
+                                existing.backoff = next;
+                                existing.retry_after = now + next;
+                                (false, next)
+                            }
+                            _ => {
+                                let next = DENIED_INITIAL_BACKOFF;
+                                denied.insert(
+                                    target,
+                                    DeniedRoute {
+                                        addr: addr.to_owned(),
+                                        why: why.clone(),
+                                        watch,
+                                        retry_after: now + next,
+                                        backoff: next,
+                                    },
+                                );
+                                (true, next)
+                            }
                         }
-                        _ => {
-                            let next = DENIED_INITIAL_BACKOFF;
-                            denied.insert(
-                                target,
-                                DeniedRoute {
-                                    addr: addr.to_owned(),
-                                    why: why.clone(),
-                                    watch,
-                                    retry_after: now + next,
-                                    backoff: next,
-                                },
-                            );
-                            (true, next)
-                        }
+                    };
+                    if first_denial {
+                        tracing::warn!(
+                            node_id = target,
+                            machine = %addr,
+                            error = %why,
+                            recheck_s = backoff.as_secs(),
+                            "control peer not authorized; parking retries until policy changes"
+                        );
                     }
-                };
-                if first_denial {
-                    tracing::warn!(
-                        node_id = target,
-                        machine = %addr,
-                        error = %why,
-                        recheck_s = backoff.as_secs(),
-                        "control peer not authorized; parking retries until policy changes"
-                    );
                 }
                 return Err(goat2_control::TransportError::Unreachable(why));
             }
-            Err(e) => {
+            Err((e, _)) => {
                 let why = e.to_string();
                 self.inner.note_refused(target, addr, &request.rpc, &why);
                 return Err(goat2_control::TransportError::Unreachable(why));

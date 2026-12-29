@@ -369,12 +369,15 @@ impl RemoteAuditLogger {
             if current_len > 0
                 && current_len.saturating_add(line_bytes.len() as u64) > self.config.max_file_bytes
             {
+                let mut file = private_fs::open_private_append(&self.active_path)?;
                 if !pending.is_empty() {
-                    let mut file = private_fs::open_private_append(&self.active_path)?;
                     file.write_all(&pending)?;
-                    sync_file_data(&file)?;
                     pending.clear();
                 }
+                // Always sync the outgoing generation before renaming it to `.1`, including when
+                // earlier unsynced read-only batches populated `active_path`.
+                sync_file_data(&file)?;
+                drop(file);
                 rotate_locked(&self.active_path, self.config.max_files)?;
                 current_len = 0;
                 did_rotate = true;
@@ -746,24 +749,22 @@ pub async fn record_remote_audit_durable_async(data_dir: PathBuf, input: RemoteA
         record: record.clone(),
         reply: reply_tx,
     };
-    match AuditWriter::global().tx.try_send(cmd) {
-        Ok(()) => {
-            let _ = reply_rx.await;
-        }
-        Err(_) => {
-            let _ = tokio::task::spawn_blocking(move || {
-                if let Err(err) = RemoteAuditLogger::for_data_dir(&data_dir).append_record(&record)
-                {
-                    tracing::warn!(
-                        target: "goat2_host_kit::remote_audit",
-                        ?surface,
-                        kind = ?err.kind(),
-                        "failed to append durable remote invocation audit record"
-                    );
-                }
-            })
-            .await;
-        }
+    let sent_ok = match AuditWriter::global().tx.try_send(cmd) {
+        Ok(()) => reply_rx.await.is_ok(),
+        Err(_) => false,
+    };
+    if !sent_ok {
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Err(err) = RemoteAuditLogger::for_data_dir(&data_dir).append_record(&record) {
+                tracing::warn!(
+                    target: "goat2_host_kit::remote_audit",
+                    ?surface,
+                    kind = ?err.kind(),
+                    "failed to append durable remote invocation audit record"
+                );
+            }
+        })
+        .await;
     }
 }
 

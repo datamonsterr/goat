@@ -337,7 +337,7 @@ fn mount_cache_reuses_within_ttl_and_bumps_generation_on_change() {
     let v1 = volume("/Volumes/SSD", 1);
     let v2 = volume("/Volumes/NAS", 2);
 
-    let call = |cache: &mut MountCache, ttl: Duration, vols: Vec<Volume>| {
+    let call = |cache: &mut MountCache, ttl: Duration, vols: Option<Vec<Volume>>| {
         #[cfg(target_os = "macos")]
         {
             cache.snapshot_with_ttl(ttl, |_| {
@@ -354,25 +354,31 @@ fn mount_cache_reuses_within_ttl_and_bumps_generation_on_change() {
         }
     };
 
-    let s1 = call(&mut cache, Duration::from_secs(60), vec![v1.clone()]);
+    let s1 = call(&mut cache, Duration::from_secs(60), Some(vec![v1.clone()]));
     assert_eq!(*fetches.borrow(), 1);
     assert_eq!(s1.entries.len(), 1);
 
     // Within TTL: does not re-fetch and keeps the same generation.
-    let s2 = call(&mut cache, Duration::from_secs(60), vec![v2.clone()]);
+    let s2 = call(&mut cache, Duration::from_secs(60), Some(vec![v2.clone()]));
     assert_eq!(*fetches.borrow(), 1);
     assert_eq!(s2.generation, s1.generation);
     assert_eq!(s2.entries.len(), 1);
     assert_eq!(s2.entries[0].volume, v1);
 
     // After TTL with unchanged mounts: re-fetches, keeps generation stable.
-    let s3 = call(&mut cache, Duration::ZERO, vec![v1.clone()]);
+    let s3 = call(&mut cache, Duration::ZERO, Some(vec![v1.clone()]));
     assert_eq!(*fetches.borrow(), 2);
     assert_eq!(s3.generation, s1.generation);
 
-    // After TTL with changed mounts: updates entries and bumps generation.
-    let s4 = call(&mut cache, Duration::ZERO, vec![v1, v2.clone()]);
+    // Transient syscall error (`None`) keeps prior entries fail-closed instead of caching empty.
+    let s_err = call(&mut cache, Duration::ZERO, None);
     assert_eq!(*fetches.borrow(), 3);
+    assert_eq!(s_err.entries.len(), 1);
+    assert_eq!(s_err.entries[0].volume, v1);
+
+    // After TTL with changed mounts: updates entries and bumps generation.
+    let s4 = call(&mut cache, Duration::ZERO, Some(vec![v1, v2.clone()]));
+    assert_eq!(*fetches.borrow(), 4);
     assert!(s4.generation > s3.generation);
     assert_eq!(s4.entries.len(), 2);
     assert_eq!(s4.entries[1].volume, v2);
