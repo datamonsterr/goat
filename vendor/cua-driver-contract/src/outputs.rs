@@ -68,6 +68,39 @@ impl ErrorDisposition {
     }
 }
 
+/// What the caller of a failed call should do next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EscalationDisposition {
+    Retry,
+    AskUser,
+    UseDifferentTool,
+    Stop,
+}
+
+/// Added to every error result. Success results have closed schemas and
+/// never carry it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorOutcome {
+    pub escalation_disposition: EscalationDisposition,
+    /// False only when it is proved that the requested action was not sent.
+    /// A scroll that brought its target into view may still have run, which
+    /// `disposition` then reports as unknown delivery.
+    pub request_may_have_been_delivered: bool,
+}
+
+/// Where a failed call spent its time, in milliseconds. Added to error
+/// results as `phases_ms`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionPhasesMs {
+    /// Checks, consent and waiting for other calls, before the tool ran.
+    pub admission: u64,
+    /// The tool itself. Absent when the call was refused before it ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch: Option<u64>,
+    pub total: u64,
+}
+
 /// Derive only from evidence common to all tools; refusal markers and codes
 /// alone do not prove that input was not dispatched.
 pub fn derive_error_disposition(structured: &Value, read_only: Option<bool>) -> ErrorDisposition {
@@ -541,6 +574,17 @@ pub struct SetAgentCursorBadgeOutput {
 impl ToolOutput for SetAgentCursorBadgeOutput {}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, uniffi::Record)]
+pub struct SetAgentCursorOutput {
+    pub session: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub badge: Option<CursorBadgeOutput>,
+}
+
+impl ToolOutput for SetAgentCursorOutput {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, uniffi::Record)]
 pub struct GetAgentCursorStateOutput {
     pub session: String,
     pub enabled: bool,
@@ -577,7 +621,7 @@ pub struct DesktopStateOutput {
     pub screen_height: u64,
     #[schemars(schema_with = "number_schema")]
     pub scale_factor: f64,
-    #[schemars(schema_with = "png_mime_schema")]
+    #[schemars(schema_with = "screenshot_mime_schema")]
     pub screenshot_mime_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "string_schema")]
@@ -662,8 +706,8 @@ impl AgentOverlayCapture {
 
 impl ToolOutput for DesktopStateOutput {
     fn validate(&self) -> Result<(), String> {
-        if self.screenshot_mime_type != "image/png" {
-            return Err("screenshot_mime_type must be image/png".into());
+        if self.screenshot_mime_type != "image/png" && self.screenshot_mime_type != "image/jpeg" {
+            return Err("screenshot_mime_type must be image/png or image/jpeg".into());
         }
         match &self.agent_overlay_capture {
             Some(report) => report.validate(),
@@ -672,8 +716,8 @@ impl ToolOutput for DesktopStateOutput {
     }
 }
 
-fn png_mime_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({ "const": "image/png" })
+fn screenshot_mime_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({ "enum": ["image/png", "image/jpeg"] })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -708,7 +752,43 @@ pub struct CursorPositionOutput {
     pub extensions: BTreeMap<String, Value>,
 }
 
-impl ToolOutput for CursorPositionOutput {}
+impl ToolOutput for CursorPositionOutput {
+    fn validate(&self) -> Result<(), String> {
+        if self.x.zip(self.y).is_some() || self.available == Some(false) {
+            return Ok(());
+        }
+        Err("pointer metadata requires x and y or available=false".into())
+    }
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub(crate) enum DesktopObservation {
+    Capture(DesktopStateOutput),
+    Display(ScreenSizeOutput),
+    Pointer(CursorPositionOutput),
+}
+
+impl ToolOutput for DesktopObservation {
+    fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::Capture(capture) => capture.validate(),
+            Self::Display(display) => display.validate(),
+            Self::Pointer(pointer) => pointer.validate(),
+        }
+    }
+
+    fn output_schema() -> Value {
+        let mut pointer = CursorPositionOutput::output_schema();
+        pointer["anyOf"] = serde_json::json!([
+            {"required":["x","y"]},
+            {"required":["available"],"properties":{"available":{"const":false}}}
+        ]);
+        serde_json::json!({"type":"object","anyOf":[
+            DesktopStateOutput::output_schema(), ScreenSizeOutput::output_schema(), pointer
+        ]})
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, uniffi::Record)]
 pub struct ClipboardReadOutput {
