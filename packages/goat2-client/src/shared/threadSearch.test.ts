@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { findThreadSearchOccurrences } from "./threadSearch.ts";
+import { countThreadSearchOccurrences, findThreadSearchOccurrences } from "./threadSearch.ts";
 
 it("finds non-overlapping occurrences without invalidating Unicode offsets", () => {
   expect(findThreadSearchOccurrences("Deploy the Deployment", "deploy")).toEqual([0, 11]);
@@ -23,4 +23,34 @@ it("matches dotted capital I without changing source offsets", () => {
     3,
   ]);
   expect(findThreadSearchOccurrences("Istanbul istanbul", "İSTANBUL")).toEqual([0, 9]);
+});
+
+it("normalizes Unicode to NFC so NFD Hangul and combining sequences match NFC queries", () => {
+  const nfdHangul = "한글".normalize("NFD");
+  expect(countThreadSearchOccurrences(nfdHangul, "한글")).toBe(1);
+  expect(countThreadSearchOccurrences("한글", nfdHangul)).toBe(1);
+  expect(findThreadSearchOccurrences(nfdHangul, "한글")).toEqual([0]);
+  expect(countThreadSearchOccurrences("cafe\u0301 CAFÉ", "café")).toBe(2);
+});
+
+it("keeps counts accurate across large text, unmatched surrogates, and folding edges", () => {
+  expect(countThreadSearchOccurrences("", "İ")).toBe(0);
+  expect(countThreadSearchOccurrences("İ😀\ud800".repeat(25_000), "i😀\ud800")).toBe(25_000);
+  for (const [text, query, expected] of [
+    ["", "a", 0],
+    ["abc", "", 0],
+    ["", "", 0],
+    ["ab", "abc", 0],
+    ["aaa", "aaa", 1],
+    ["aaaaa", "aa", 2],
+    ["ABC abc AbC", "aBc", 3],
+    ["straße STRASSE", "straße", 1],
+    ["ﬁle file", "file", 1],
+    ["🙂🙂🙂", "🙂", 3],
+    ["‘quoted’", "'quoted'", 1],
+    ["'quoted'", "‘quoted’", 1],
+    ["ıi", "I", 1],
+  ] as const) {
+    expect(countThreadSearchOccurrences(text, query), JSON.stringify([text, query])).toBe(expected);
+  }
 });
