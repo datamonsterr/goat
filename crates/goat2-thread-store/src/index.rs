@@ -376,18 +376,20 @@ impl Index {
         rows.collect()
     }
 
-    /// Set the dirty/creating marks, committed durably (synchronous=FULL) before the caller writes
-    /// to the log.
+    /// Set the dirty/creating marks before the caller writes to the log.
+    ///
+    /// `cards.sqlite` is a WAL-mode rebuildable secondary index (`PRAGMA synchronous=NORMAL`),
+    /// while canonical thread journals (`goat.jsonl`) enforce full sync-barrier durability.
+    /// Keeping `mark()` on `synchronous=NORMAL` avoids taking an `F_FULLFSYNC` while holding
+    /// `self.shared` on every append, while preserving WAL visibility across process crashes and
+    /// full rebuildability from `threads/*/goat.jsonl` after power loss.
     pub fn mark(&self, id: &str, dirty: bool, creating: bool) -> Result<()> {
-        self.set_sync(true)?;
-        let result = self.conn.execute(
+        self.conn.execute(
             "INSERT INTO cards (id, dirty, creating) VALUES (?1, ?2, ?3)
              ON CONFLICT(id) DO UPDATE SET dirty = excluded.dirty, creating = excluded.creating,
                doc = CASE WHEN excluded.creating = 1 THEN NULL ELSE doc END",
             params![id, dirty as i64, creating as i64],
-        );
-        self.set_sync(false)?;
-        result?;
+        )?;
         Ok(())
     }
 
@@ -750,5 +752,49 @@ mod tests {
             .unwrap();
         assert_eq!(mmap, MMAP_SIZE_BYTES);
         reopened.maintain().unwrap();
+    }
+
+    #[test]
+    fn mark_stays_on_synchronous_normal_in_wal_and_persists_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(INDEX_FILE);
+        let (index, _) = Index::open(&path, true).unwrap();
+
+        // SQLite PRAGMA synchronous: 0=OFF, 1=NORMAL, 2=FULL.
+        let sync_before: i64 = index
+            .conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            sync_before, 1,
+            "cards.sqlite WAL index must open with synchronous=NORMAL (1)"
+        );
+
+        index.mark("thr-normal-1", true, false).unwrap();
+        index.mark("thr-creating-2", true, true).unwrap();
+        index.set_meta("complete", "1").unwrap();
+
+        let sync_after: i64 = index
+            .conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            sync_after, 1,
+            "Index::mark must stay on synchronous=NORMAL (1) without toggling FULL"
+        );
+        drop(index);
+
+        let (reopened, reason) = Index::open(&path, true).unwrap();
+        assert!(
+            reason.is_none(),
+            "clean WAL reopen should not rebuild: {reason:?}"
+        );
+        let mut rows = reopened.load_all().unwrap();
+        rows.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "thr-creating-2");
+        assert!(rows[0].dirty && rows[0].creating);
+        assert_eq!(rows[1].id, "thr-normal-1");
+        assert!(rows[1].dirty && !rows[1].creating);
     }
 }

@@ -726,8 +726,24 @@ fn run<T>(
 /// external volume have one.
 pub fn is_not_responding(path: impl AsRef<Path>) -> bool {
     let path = path.as_ref();
-    gate().not_responding(path)
-        || volume_of(path)
+    let now = Instant::now();
+    let has_volume_stalls = {
+        let folders = gate().lock();
+        if folders
+            .map
+            .get(path)
+            .is_some_and(|folder| folder.not_responding(now))
+        {
+            return true;
+        }
+        !folders.volumes.is_empty()
+            && folders
+                .map
+                .values()
+                .any(|folder| folder.stuck(now).any(|(_, run)| run.volume.is_some()))
+    };
+    has_volume_stalls
+        && volume_of(path)
             .is_some_and(|volume| gate().lock().volume_not_responding(&volume, Instant::now()))
 }
 

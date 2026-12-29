@@ -8,12 +8,14 @@
 //!   and caller `nodeId` / `PeerRole` — NEVER prompts, message text, file contents, secrets,
 //!   tokens, credentials, `UiProviderFlow` answers, `FleetHub.scope`, or raw JSON arguments.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use goat2_contracts::ClientFrame;
 use goat2_host_api::ErrorCode;
 use goat2_host_kit::remote_audit::{
     RemoteAuditInput, RemoteAuditOutcome, RemoteAuditSurface, extract_safe_json_id,
-    record_remote_audit_best_effort, sanitize_audit_identifier,
+    record_remote_audit_best_effort_with_sync, record_remote_audit_durable_async,
+    sanitize_audit_identifier,
 };
 
 use crate::peer::PeerRole;
@@ -239,6 +241,89 @@ pub fn peer_rpc_audit_metadata(body: &PeerRpcBody) -> PeerRpcAuditMeta {
     }
 }
 
+/// Exhaustive classification of whether a [`PeerRpcBody`] is strictly read-only so high-frequency
+/// read-only UI polls do not trigger immediate `F_FULLFSYNC` barriers on every call while mutating
+/// or security-sensitive RPCs continue to flush durably.
+pub fn is_read_only_peer_rpc(
+    body: &PeerRpcBody,
+    is_mutating_panel: impl FnOnce(&ClientFrame) -> bool,
+) -> bool {
+    match body {
+        PeerRpcBody::UiNewThreadOptions {}
+        | PeerRpcBody::UiListRefs { .. }
+        | PeerRpcBody::FleetUpdateReport { .. }
+        | PeerRpcBody::HostDiagnostics { .. }
+        | PeerRpcBody::BrainFenceConfirm { .. }
+        | PeerRpcBody::ReadThread { .. }
+        | PeerRpcBody::ReadThreadOptions { .. }
+        | PeerRpcBody::ListThreads { .. }
+        | PeerRpcBody::StatusThread { .. }
+        | PeerRpcBody::WaitThread { .. }
+        | PeerRpcBody::DecisionList { .. }
+        | PeerRpcBody::DecisionRead { .. }
+        | PeerRpcBody::ArtifactOpen { .. }
+        | PeerRpcBody::ArtifactRead { .. }
+        | PeerRpcBody::UiArtifactRead { .. }
+        | PeerRpcBody::UiAssetOpen { .. }
+        | PeerRpcBody::UiAssetRead { .. }
+        | PeerRpcBody::QueueRead { .. }
+        | PeerRpcBody::ProjectRead { .. }
+        | PeerRpcBody::SurfaceRead { .. } => true,
+        PeerRpcBody::UiThreadPanel { frame, .. } => !is_mutating_panel(frame),
+        PeerRpcBody::UiSettings { frame } => {
+            !crate::remote_settings::is_mutating_settings_frame(frame)
+        }
+        PeerRpcBody::UiProjects { frame } => {
+            !crate::remote_projects::is_mutating_projects_frame(frame)
+        }
+        PeerRpcBody::UiProviderFlow { frame } => {
+            !crate::remote_settings::is_mutating_provider_flow_frame(frame)
+        }
+        PeerRpcBody::OpencodexChildLink { request } => matches!(
+            request,
+            goat2_contracts::opencodex_child_link::OpenCodexChildLinkRequest::Status {}
+        ),
+        PeerRpcBody::PhoneCall { request, .. } => !request.method.is_input(),
+        PeerRpcBody::BoardCall { call, .. } => !call.writes(),
+        PeerRpcBody::VaultPeer { call } => !call.writes(),
+        PeerRpcBody::UiStartThread { .. }
+        | PeerRpcBody::UiThreadControl { .. }
+        | PeerRpcBody::UiPatchProviderInstance { .. }
+        | PeerRpcBody::UiPatchProviderAccounts { .. }
+        | PeerRpcBody::OpenProviderSecret { .. }
+        | PeerRpcBody::AnswerProviderSecret { .. }
+        | PeerRpcBody::OpencodexChildSync { .. }
+        | PeerRpcBody::MachineDrain { .. }
+        | PeerRpcBody::MachineDecommission { .. }
+        | PeerRpcBody::MachineForget { .. }
+        | PeerRpcBody::FleetUpdateApply { .. }
+        | PeerRpcBody::UiAttachmentOffer { .. }
+        | PeerRpcBody::UiAttachmentChunk { .. }
+        | PeerRpcBody::AgentAttachmentPrepare { .. }
+        | PeerRpcBody::AgentAttachmentOffer { .. }
+        | PeerRpcBody::AgentAttachmentChunk { .. }
+        | PeerRpcBody::ArtifactPutBegin { .. }
+        | PeerRpcBody::ArtifactPutChunk { .. }
+        | PeerRpcBody::LaunchThread { .. }
+        | PeerRpcBody::SendThread { .. }
+        | PeerRpcBody::StopThread { .. }
+        | PeerRpcBody::ForceStopThread { .. }
+        | PeerRpcBody::PackHandoff { .. }
+        | PeerRpcBody::CancelThread { .. }
+        | PeerRpcBody::InterruptThread { .. }
+        | PeerRpcBody::QueueWrite { .. }
+        | PeerRpcBody::SurfaceWrite { .. }
+        | PeerRpcBody::OrganizeThread { .. }
+        | PeerRpcBody::ResendThread { .. }
+        | PeerRpcBody::DecisionAnswer { .. }
+        | PeerRpcBody::RemoteApp { .. }
+        | PeerRpcBody::DeliverOriginReport { .. }
+        | PeerRpcBody::PoolReplicaPush { .. }
+        | PeerRpcBody::FleetHub { .. }
+        | PeerRpcBody::BoardPushWake { .. } => false,
+    }
+}
+
 /// Record one peer RPC outcome into `<data_dir>/audit/remote-calls.jsonl` using ONLY static
 /// outcome and machine error reason (never `error.message`).
 pub fn record_peer_rpc_audit(
@@ -247,6 +332,21 @@ pub fn record_peer_rpc_audit(
     role: Option<PeerRole>,
     meta: &PeerRpcAuditMeta,
     response: &PeerRpcResponse,
+) {
+    let sync_now =
+        !response.ok || !goat2_host_kit::remote_audit::is_read_only_audit_action(&meta.action);
+    record_peer_rpc_audit_with_sync(data_dir, node_id, role, meta, response, sync_now);
+}
+
+/// Record one peer RPC outcome with an explicit sync hint (`sync_now = false` for read-only `Ok`
+/// polls; `true` for mutating, security-sensitive, or failed/denied calls).
+pub fn record_peer_rpc_audit_with_sync(
+    data_dir: &Path,
+    node_id: &str,
+    role: Option<PeerRole>,
+    meta: &PeerRpcAuditMeta,
+    response: &PeerRpcResponse,
+    sync_now: bool,
 ) {
     let (outcome, error_code) = if response.ok {
         (RemoteAuditOutcome::Ok, None)
@@ -260,7 +360,7 @@ pub fn record_peer_rpc_audit(
         (RemoteAuditOutcome::Error, Some("remote_error".to_owned()))
     };
 
-    record_remote_audit_best_effort(
+    record_remote_audit_best_effort_with_sync(
         data_dir,
         RemoteAuditInput {
             surface: meta.surface,
@@ -272,7 +372,30 @@ pub fn record_peer_rpc_audit(
             outcome,
             error_code,
         },
+        sync_now || outcome != RemoteAuditOutcome::Ok,
     );
+}
+
+fn vault_transfer_audit_input(
+    asker: &str,
+    thread_id: &str,
+    approved_by: &'static str,
+    failed: Option<&str>,
+) -> RemoteAuditInput {
+    RemoteAuditInput {
+        surface: RemoteAuditSurface::PeerRpc,
+        caller_node_id: asker.to_owned(),
+        caller_role: "vault_owner".to_owned(),
+        action: format!("vault_transfer:{approved_by}"),
+        target_thread_id: sanitize_audit_identifier(thread_id, 128),
+        target_project_id: None,
+        outcome: if failed.is_none() {
+            RemoteAuditOutcome::Ok
+        } else {
+            RemoteAuditOutcome::Error
+        },
+        error_code: failed.map(str::to_owned),
+    }
 }
 
 /// Records that this machine sent one of its Vault items, or tried to. asker is the Pen node id of the machine that got
@@ -284,23 +407,27 @@ pub fn record_vault_transfer(
     approved_by: &'static str,
     failed: Option<&str>,
 ) {
-    record_remote_audit_best_effort(
+    record_remote_audit_best_effort_with_sync(
         data_dir,
-        RemoteAuditInput {
-            surface: RemoteAuditSurface::PeerRpc,
-            caller_node_id: asker.to_owned(),
-            caller_role: "vault_owner".to_owned(),
-            action: format!("vault_transfer:{approved_by}"),
-            target_thread_id: sanitize_audit_identifier(thread_id, 128),
-            target_project_id: None,
-            outcome: if failed.is_none() {
-                RemoteAuditOutcome::Ok
-            } else {
-                RemoteAuditOutcome::Error
-            },
-            error_code: failed.map(str::to_owned),
-        },
+        vault_transfer_audit_input(asker, thread_id, approved_by, failed),
+        true,
     );
+}
+
+/// Async durable variant of [`record_vault_transfer`] that offloads disk I/O off Tokio async
+/// workers while awaiting durable persistence before returning.
+pub async fn record_vault_transfer_async(
+    data_dir: PathBuf,
+    asker: &str,
+    thread_id: &str,
+    approved_by: &'static str,
+    failed: Option<&str>,
+) {
+    record_remote_audit_durable_async(
+        data_dir,
+        vault_transfer_audit_input(asker, thread_id, approved_by, failed),
+    )
+    .await;
 }
 
 #[cfg(test)]
@@ -377,6 +504,7 @@ mod tests {
             &meta,
             &resp,
         );
+        goat2_host_kit::remote_audit::flush_remote_audit_for(dir.path());
         let disk = std::fs::read_to_string(goat2_host_kit::remote_audit::remote_audit_log_path(
             dir.path(),
         ))

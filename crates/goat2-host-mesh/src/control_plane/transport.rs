@@ -423,6 +423,12 @@ impl PeerDirectory {
     }
 }
 
+/// Initial backoff before re-evaluating an unauthorized automatic Raft peer when no policy,
+/// binding, or route watch event fires. Any watch change wakes the peer immediately.
+pub(super) const DENIED_INITIAL_BACKOFF: std::time::Duration = std::time::Duration::from_secs(30);
+/// Upper bound on recheck backoff while an automatic Raft peer remains unauthorized.
+pub(super) const DENIED_MAX_BACKOFF: std::time::Duration = std::time::Duration::from_secs(300);
+
 type PolicyWatch = tokio::sync::watch::Receiver<std::collections::BTreeSet<String>>;
 pub(super) type AutoPolicy = dyn Fn(&str) -> Option<PolicyWatch> + Send + Sync;
 
@@ -431,6 +437,7 @@ pub(super) type AutoPolicy = dyn Fn(&str) -> Option<PolicyWatch> + Send + Sync;
 #[derive(Clone)]
 pub struct SwappableRaftDialer {
     pub(super) policy: Arc<std::sync::OnceLock<Box<AutoPolicy>>>,
+    pub(super) policy_watch: Arc<RwLock<Option<PolicyWatch>>>,
     routes: tokio::sync::watch::Sender<()>,
     binding_changes: Arc<RwLock<Option<tokio::sync::watch::Receiver<u64>>>>,
     inner: Arc<RwLock<Option<Arc<dyn RaftDialer>>>>,
@@ -442,6 +449,7 @@ impl Default for SwappableRaftDialer {
             inner: Default::default(),
             binding_changes: Default::default(),
             policy: Default::default(),
+            policy_watch: Default::default(),
             routes: tokio::sync::watch::channel(()).0,
         }
     }
@@ -490,6 +498,44 @@ impl SwappableRaftDialer {
         self.invalidate();
     }
 
+    pub(super) fn set_policy_watch(&self, watch: PolicyWatch) {
+        let same = self
+            .policy_watch
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_some_and(|existing| existing.same_channel(&watch));
+        if !same {
+            *self.policy_watch.write().unwrap_or_else(|p| p.into_inner()) = Some(watch);
+        }
+    }
+
+    pub(super) fn denied_route_watch(&self) -> RouteWatch {
+        let mut routes = self.routes.subscribe();
+        routes.borrow_and_update();
+        let mut bindings = self
+            .binding_changes
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(watch) = &mut bindings {
+            watch.borrow_and_update();
+        }
+        let mut policy = self
+            .policy_watch
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(watch) = &mut policy {
+            watch.borrow_and_update();
+        }
+        RouteWatch {
+            routes,
+            bindings,
+            policy,
+        }
+    }
+
     pub(super) fn route_watch(&self, machine: Option<&str>) -> io::Result<RouteWatch> {
         let routes = self.routes.subscribe();
         let mut bindings = self
@@ -501,12 +547,16 @@ impl SwappableRaftDialer {
             watch.borrow_and_update();
         }
         let policy = match (self.policy.get(), machine) {
-            (Some(check), Some(machine)) => Some(check(machine).ok_or_else(|| {
-                LocalRefusal::error(
-                    io::ErrorKind::PermissionDenied,
-                    "automatic Raft peer not authorized",
-                )
-            })?),
+            (Some(check), Some(machine)) => {
+                let watch = check(machine).ok_or_else(|| {
+                    LocalRefusal::error(
+                        io::ErrorKind::PermissionDenied,
+                        "automatic Raft peer not authorized",
+                    )
+                })?;
+                self.set_policy_watch(watch.clone());
+                Some(watch)
+            }
             _ => None,
         };
         Ok(RouteWatch {
@@ -707,12 +757,23 @@ impl goat2_control::wire::Dialer for ClusterDialer {
     }
 }
 
+struct DeniedRoute {
+    addr: String,
+    why: String,
+    watch: RouteWatch,
+    retry_after: tokio::time::Instant,
+    backoff: std::time::Duration,
+}
+
 pub(super) struct ClusterTransport {
     routes: SwappableRaftDialer,
     inner: goat2_control::wire::StreamTransport<ClusterDialer>,
     identity: Option<AutoIdentity>,
     /// The route of the last call to each peer.
     seen: Mutex<HashMap<NodeId, RouteWatch>>,
+    /// Peers currently parked after `PermissionDenied` until a policy/binding/route watch fires
+    /// or the capped recheck backoff expires.
+    denied: Mutex<HashMap<NodeId, DeniedRoute>>,
 }
 
 impl ClusterTransport {
@@ -730,6 +791,7 @@ impl ClusterTransport {
             inner: goat2_control::wire::StreamTransport::gated(dialer, timings, log_peer),
             identity,
             seen: Mutex::default(),
+            denied: Mutex::default(),
         }
     }
 
@@ -804,11 +866,98 @@ impl ControlTransport for ClusterTransport {
                 "invalid automatic Raft route".into(),
             ));
         }
-        let mut guard = self.route(target, addr).map_err(|e| {
-            let why = e.to_string();
-            self.inner.note_refused(target, addr, &request.rpc, &why);
-            goat2_control::TransportError::Unreachable(why)
-        })?;
+        let parked = {
+            let mut denied = self.denied.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(entry) = denied.get(&target) {
+                let same_addr = entry.addr == addr;
+                let invalidated = entry.watch.is_invalidated();
+                let due = tokio::time::Instant::now() >= entry.retry_after;
+                if same_addr && !invalidated && !due {
+                    Some(entry.why.clone())
+                } else {
+                    if invalidated || !same_addr {
+                        denied.remove(&target);
+                        self.inner.retry_now(target);
+                    }
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(why) = parked {
+            return Err(goat2_control::TransportError::Unreachable(why));
+        }
+        let mut guard = match self.route(target, addr) {
+            Ok(guard) => {
+                if self
+                    .denied
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&target)
+                    .is_some()
+                {
+                    self.inner.retry_now(target);
+                    tracing::info!(
+                        node_id = target,
+                        machine = %addr,
+                        "control peer authorized again"
+                    );
+                }
+                guard
+            }
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                let why = e.to_string();
+                self.seen
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&target);
+                let now = tokio::time::Instant::now();
+                let watch = self.routes.denied_route_watch();
+                let (first_denial, backoff) = {
+                    let mut denied = self.denied.lock().unwrap_or_else(|p| p.into_inner());
+                    match denied.get_mut(&target) {
+                        Some(existing) if existing.addr == addr => {
+                            let next = existing.backoff.saturating_mul(2).min(DENIED_MAX_BACKOFF);
+                            existing.why = why.clone();
+                            existing.watch = watch;
+                            existing.backoff = next;
+                            existing.retry_after = now + next;
+                            (false, next)
+                        }
+                        _ => {
+                            let next = DENIED_INITIAL_BACKOFF;
+                            denied.insert(
+                                target,
+                                DeniedRoute {
+                                    addr: addr.to_owned(),
+                                    why: why.clone(),
+                                    watch,
+                                    retry_after: now + next,
+                                    backoff: next,
+                                },
+                            );
+                            (true, next)
+                        }
+                    }
+                };
+                if first_denial {
+                    tracing::warn!(
+                        node_id = target,
+                        machine = %addr,
+                        error = %why,
+                        recheck_s = backoff.as_secs(),
+                        "control peer not authorized; parking retries until policy changes"
+                    );
+                }
+                return Err(goat2_control::TransportError::Unreachable(why));
+            }
+            Err(e) => {
+                let why = e.to_string();
+                self.inner.note_refused(target, addr, &request.rpc, &why);
+                return Err(goat2_control::TransportError::Unreachable(why));
+            }
+        };
         if self.identity.is_none() {
             return self.inner.call(target, addr, request).await;
         }
@@ -830,10 +979,18 @@ impl ControlTransport for ClusterTransport {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|id, _| roles.voters.contains(id) || roles.learners.contains(id));
+        self.denied
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|id, _| roles.voters.contains(id) || roles.learners.contains(id));
         self.inner.set_peers(roles);
     }
 
     fn retry_now(&self, target: NodeId) {
+        self.denied
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&target);
         self.inner.retry_now(target);
     }
 }

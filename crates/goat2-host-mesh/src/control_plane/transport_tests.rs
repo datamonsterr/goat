@@ -382,6 +382,69 @@ async fn an_automatic_voter_that_is_off_is_paced_and_policy_still_decides() {
     connect().await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn permission_denied_parks_policy_checks_and_wakes_immediately_on_policy_watch() {
+    let lineage = LineageId {
+        n: 1,
+        id: uuid::Uuid::new_v4().to_string(),
+    };
+    let script = Script::default();
+    let routes = SwappableRaftDialer::with_dialer(Arc::new(script.clone()));
+    let allowed = tokio::sync::watch::Sender::new(std::collections::BTreeSet::<String>::new());
+    let policy_calls = Arc::new(AtomicUsize::new(0));
+    routes.set_policy_watch(allowed.subscribe());
+    let check = allowed.clone();
+    let calls = policy_calls.clone();
+    let _ = routes.policy.set(Box::new(move |machine| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        let peers = check.subscribe();
+        let allows = peers.borrow().contains(machine);
+        allows.then_some(peers)
+    }));
+    let transport = Arc::new(ClusterTransport::new(
+        routes,
+        Some((1, lineage.clone())),
+        ControlTimings::relay(),
+    ));
+    transport.set_peers(&PeerRoles {
+        voters: [1, 2].into(),
+        learners: [].into(),
+    });
+
+    // Simulate 180 heartbeats every 2.2s (~6.6 minutes) while peer "B" is unauthorized.
+    let expected = TransportError::Unreachable("automatic Raft peer not authorized".into());
+    for _ in 0..180 {
+        let failed = send(&transport, &lineage).await.await.unwrap();
+        assert_eq!(failed.unwrap_err(), expected);
+        assert!(script.is_idle(), "unauthorized peer must never dial");
+        tokio::time::advance(Duration::from_millis(2200)).await;
+    }
+
+    // Backoff schedule over 396s: initial check at t=0, then ~30s, ~90s (+60), ~210s (+120) = 4 checks,
+    // instead of 180 unparked 2.2s evaluations.
+    let checks = policy_calls.load(Ordering::SeqCst);
+    assert!(
+        checks <= 6,
+        "expected parked PermissionDenied backoff (<= 6 policy checks over 180 heartbeats), got {checks}"
+    );
+
+    // Grant authorization right in the middle of the parked backoff window: must wake IMMEDIATELY
+    // without advancing time at all.
+    allowed.send_modify(|peers| {
+        peers.insert("B".into());
+    });
+    let call = send(&transport, &lineage).await;
+    assert!(
+        !script.is_idle(),
+        "policy watch change must immediately unpark and dial"
+    );
+    let (near, far) = tokio::io::duplex(1 << 16);
+    script.next().send(Ok(Box::pin(near))).ok().unwrap();
+    let server = tokio::spawn(answer_as_voter(far, lineage.clone()));
+    assert!(matches!(call.await.unwrap(), Ok(RaftResponse::Reply(_))));
+    server.abort();
+}
+
 /// Audit #6 P1-3 + P0-1 liveness proof: a dialer that resolves its targets as `PenRaftDialer` does
 /// makes few Pen dials while `!member.online` and dials at once on `came_online`. A learner that returns
 /// unannounced catches up within 20 s, whenever in the probe interval it returns.

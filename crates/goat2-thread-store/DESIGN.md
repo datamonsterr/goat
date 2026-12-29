@@ -69,8 +69,9 @@ non-item event over 64 KB are refused (`PayloadTooLarge`; the host stores large 
 
 ## Write protocol
 
-1. Before any append, the thread's index row is committed with `dirty=1` (synchronous=FULL) unless it
-   already is durably.
+1. Before any append, the thread's index row is committed with `dirty=1` (WAL, `synchronous=NORMAL`)
+   unless it already is marked. Canonical durability is enforced by the thread journal (`goat.jsonl`),
+   while `cards.sqlite` remains a rebuildable secondary index.
 2. The batch is written with one `write_all` and made durable before anything is published or
    `append` returns, in a run too. A reader's cursor must never pass a line a power loss could drop:
    startup settlement would reuse those seqs under the same epoch and the reader would resume with no
