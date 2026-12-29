@@ -27,7 +27,7 @@ Aside users usually run external provider accounts (e.g. Anthropic, OpenAI) thro
 
 | Branch | Owner (lane/thread) | Scope | Tip SHA (date) |
 |---|---|---|---|
-| `goat/4cf356d7` | C2 fix lane | Aside built-in quota suppression (TS, Web, Rust core, ACP probe) | `0ea7970765` (code) + devlog update (2026-12-29) |
+| `goat/4cf356d7` | C2 fix lane | Aside built-in quota suppression (TS, Web, Rust core, ACP probe, multi-account) | `366a87567e` (code) + devlog R2 record (2026-12-29) |
 
 ## Verification Proofs
 
@@ -56,7 +56,7 @@ Aside users usually run external provider accounts (e.g. Anthropic, OpenAI) thro
 - **Code C-Gate Review R1**: **PASS** (0 P0, 0 P1; 3 P2, 1 P3 fix-forward) on `0ea7970765fd129f7090a2d88daafd63bd663700` by independent reviewer (`antigravity-3`, `gemini-4-neon`, `high`, `thr_9e536f7db1f3a8e6c6f18058637b8cdf`).
 - **Multi-account follow-up (R1 P2-1 + P3-4 + `v1Bridge.ts` + remote Pen 2 `aside-2`/`aside-work`)**:
   - RED -> GREEN verified across `antigravityQuota.test.ts` (4/4), `usageSelection.test.ts` (24/24), `v1Bridge.test.ts` + `limits.test.ts` (19/19), `useProviderUsage.test.tsx`, `threadDetailsQuota.test.ts`, `accounts.test.ts`, `V1ThreadComposer.test.tsx` (13 web test files, 177/177), `goat2-client-core` (23/23), `goat2-engine-acp` (70/70), `cargo clippy -- -D warnings`, `cargo fmt --all --check`, `pnpm check:parity`, and `check-discipline.ts`.
-- **Code C-Gate Review R2**: pending quick verification on updated HEAD.
+- **Code C-Gate Review R2**: **PASS** (0 P0, 0 P1, 0 new P2/P3) on `366a87567e44dc66fb6fdd82961e1ac4c2b03b03` by independent reviewer (`antigravity-3`, `gemini-4-neon`, `high`, `thr_9e536f7db1f3a8e6c6f18058637b8cdf`).
 
 ## Open Gaps
 
