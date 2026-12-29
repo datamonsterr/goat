@@ -9,12 +9,12 @@ interface QuotaWindow {
 }
 
 const ANTIGRAVITY = "antigravity";
-const ASIDE_DRIVERS = new Set(["aside", "aside_acp", "aside-acp"]);
+const ASIDE = /^aside(?:[-_:].+)?$/i;
 const GEMINI = /^\s*gemini/i;
 
 const isGemini = (window: QuotaWindow): boolean => GEMINI.test(window.id) || GEMINI.test(window.label ?? "");
 const isAside = (driver: string | undefined): boolean =>
-  driver !== undefined && ASIDE_DRIVERS.has(driver.trim().toLowerCase());
+  driver !== undefined && ASIDE.test(driver.trim());
 
 /** The windows a screen may show for the driver. */
 export function shownQuotaWindows<W extends QuotaWindow>(driver: string | undefined, windows: readonly W[]): readonly W[] {

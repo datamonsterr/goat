@@ -670,7 +670,15 @@ fn aside_limits_suppress_builtin_subscription_windows() {
         .limits
     };
 
-    for driver in ["aside", " Aside ", "aside_acp", "aside-acp"] {
+    for driver in [
+        "aside",
+        " Aside ",
+        "aside_acp",
+        "aside-acp",
+        "aside-2",
+        "aside_2",
+        "aside:2",
+    ] {
         let accounts = project(json!({
             "accountKey": "aside-claude",
             "provider": "anthropic",
@@ -692,11 +700,65 @@ fn aside_limits_suppress_builtin_subscription_windows() {
         assert_eq!(accounts[0].status, UsageLimitStatus::Ready, "{driver}");
     }
 
-    // Native Claude/Anthropic rows remain untouched.
+    // Numbered Aside accounts identified via providerInstanceId (without driver) and explicit
+    // blocked/exhausted/limited status must never stay Blocked.
+    for (instance_id, raw_status) in [
+        ("aside-2", "blocked"),
+        ("aside-3", "exhausted"),
+        ("aside_2", "limited"),
+        ("aside:2", "blocked"),
+        (" Aside-4 ", "blocked"),
+    ] {
+        let accounts = project(json!({
+            "accountKey": instance_id,
+            "provider": "anthropic",
+            "providerInstanceId": instance_id,
+            "status": raw_status,
+            "windows": [
+                {
+                    "id": "weekly",
+                    "label": "Free · Weekly",
+                    "kind": "weekly",
+                    "usedPercent": 100.0,
+                    "exhausted": true
+                }
+            ]
+        }));
+        assert_eq!(accounts.len(), 1, "{instance_id}/{raw_status}");
+        assert!(accounts[0].windows.is_empty(), "{instance_id}/{raw_status}");
+        assert_eq!(
+            accounts[0].status,
+            UsageLimitStatus::Ready,
+            "{instance_id}/{raw_status}"
+        );
+    }
+
+    // Non-quota account statuses (paused, reauth) remain preserved for Aside rows.
+    for (raw_status, expected) in [
+        ("paused", UsageLimitStatus::Paused),
+        ("reauth", UsageLimitStatus::Reauth),
+    ] {
+        let accounts = project(json!({
+            "accountKey": "aside-2",
+            "provider": "anthropic",
+            "driver": "aside",
+            "status": raw_status,
+            "windows": [
+                { "id": "weekly", "label": "Free · Weekly", "kind": "weekly", "usedPercent": 100.0 }
+            ]
+        }));
+        assert_eq!(accounts.len(), 1, "{raw_status}");
+        assert!(accounts[0].windows.is_empty(), "{raw_status}");
+        assert_eq!(accounts[0].status, expected, "{raw_status}");
+    }
+
+    // Native Claude/Anthropic rows remain untouched, even if providerInstanceId looks like Aside
+    // when an explicit non-Aside driver is present.
     let claude = project(json!({
         "accountKey": "claude-native",
         "provider": "anthropic",
         "driver": "claudeAgent",
+        "providerInstanceId": "aside-2",
         "status": "ready",
         "windows": [
             {

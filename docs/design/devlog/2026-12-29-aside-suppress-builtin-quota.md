@@ -16,9 +16,9 @@ Aside users usually run external provider accounts (e.g. Anthropic, OpenAI) thro
 ## Decisions
 
 1. **Defense in depth across Host + Shared TS + Rust Client Core**:
-   - **Shared TS (`packages/goat2-client/src/shared/antigravityQuota.ts`)**: `shownQuotaWindows`, `summaryQuotaWindows`, and `quotaWindowsForModel` return `[]` for Aside (`"aside"`, `"aside_acp"`, `"aside-acp"`, trimmed/case-insensitive). This guarantees silence even when talking to an older local or remote Pen 2 host that still emits `Free · Weekly` at 100%.
-   - **Web & Shared consumers**: `apps/web/src/agents/usageSelection.ts` also infers `"aside"` when `driver` is omitted on an `aside` / `aside-*` / `aside_*` `providerInstanceId`; `packages/shared/src/usageLimits.ts` (`displayLimitWindows`), `apps/web/src/components/chat/ThreadDetailsUsage.logic.ts` (`hubPool`), `apps/web/src/providers/accounts.ts` (`modelLimited`), and `apps/web/src/usage/fleetAccountQuota.ts` (`countSignedInAccounts`) route through the shared quota filter.
-   - **Rust client core (`crates/goat2-client-core/src/domains/usage_queue/usage_ledger.rs`)**: `is_aside_row` mirrors `shownQuotaWindows` and strips built-in quota windows from Aside rows so mixed rows (e.g. `provider: "anthropic", driver: "aside"`) never become `UsageLimitStatus::Blocked`.
+   - **Shared TS (`packages/goat2-client/src/shared/antigravityQuota.ts`)**: `shownQuotaWindows`, `summaryQuotaWindows`, and `quotaWindowsForModel` return `[]` for Aside (`"aside"`, `"aside_acp"`, `"aside-acp"`, and numbered/suffixed accounts like `"aside-2"`, `"aside_2"`, `"aside:2"`, trimmed/case-insensitive). This guarantees silence even when talking to an older local or remote Pen 2 host that still emits `Free · Weekly` at 100%.
+   - **Web & Shared consumers**: `apps/web/src/agents/usageSelection.ts` also infers `"aside"` when `driver` is omitted or blank on `aside` / `aside-*` / `aside_*` / `aside:*` `providerInstanceId`; `packages/usage-model/src/v1Bridge.ts` (`providerUsageToV1Limits`) filters through `shownQuotaWindows` so `modelIds: []` -> `undefined` normalization never revives Aside windows; `packages/shared/src/usageLimits.ts` (`displayLimitWindows`), `apps/web/src/components/chat/ThreadDetailsUsage.logic.ts` (`hubPool`), `apps/web/src/providers/accounts.ts` (`modelLimited`), and `apps/web/src/usage/fleetAccountQuota.ts` (`countSignedInAccounts`) route through the shared quota filter.
+   - **Rust client core (`crates/goat2-client-core/src/domains/usage_queue/usage_ledger.rs`)**: `is_aside_row` / `is_aside_name` mirrors `shownQuotaWindows` (including numbered/suffixed `aside-2`, `aside-3`, `aside_2`, `aside:2` via `driver`, `provider`, or `providerInstanceId` when `driver` is omitted), strips built-in quota windows, and maps `"blocked" | "exhausted" | "limited"` to `UsageLimitStatus::Ready` (while preserving `Paused` and `Reauth`).
    - **Host (`crates/goat2-engine-acp/src/probe_aside.rs`)**: `aside_usage_meta_to_snapshot` no longer emits built-in `weekly` quota windows, preserving only spendable `addOnCredits`. When no spendable add-on credits exist, `check_aside_provider_status_with_usage` emits `ProbeUsageUpdate::Clear` on present `usage` objects (clearing stale cached weekly windows from older host runs) while keeping `ServerProviderState::Ready`, `Authenticated`, `auth.label`, `provider_sources`, `models`, and `/api/providers/aside/diagnostics` intact.
 2. **`crates/goat2-host-core/src` untouched (`+0L`)** and **native mobile source trees untouched** (no native UI/runtime change required; mobile inherits protection via `goat2-client-core` and host).
 3. **All other providers preserved 100%** (`codex`, `claudeAgent`, `antigravity`, `grok`, `cursor`, `opencode`, `acpRegistry`/MiniMax).
@@ -54,12 +54,13 @@ Aside users usually run external provider accounts (e.g. Anthropic, OpenAI) thro
   - `pnpm check:parity` (0 findings)
   - `node scripts/check-discipline.ts origin/goat2 HEAD` (`discipline: 0 finding(s)`)
 - **Code C-Gate Review R1**: **PASS** (0 P0, 0 P1; 3 P2, 1 P3 fix-forward) on `0ea7970765fd129f7090a2d88daafd63bd663700` by independent reviewer (`antigravity-3`, `gemini-4-neon`, `high`, `thr_9e536f7db1f3a8e6c6f18058637b8cdf`).
+- **Multi-account follow-up (R1 P2-1 + P3-4 + `v1Bridge.ts` + remote Pen 2 `aside-2`/`aside-work`)**:
+  - RED -> GREEN verified across `antigravityQuota.test.ts` (4/4), `usageSelection.test.ts` (24/24), `v1Bridge.test.ts` + `limits.test.ts` (19/19), `useProviderUsage.test.tsx`, `threadDetailsQuota.test.ts`, `accounts.test.ts`, `V1ThreadComposer.test.tsx` (13 web test files, 177/177), `goat2-client-core` (23/23), `goat2-engine-acp` (70/70), `cargo clippy -- -D warnings`, `cargo fmt --all --check`, `pnpm check:parity`, and `check-discipline.ts`.
+- **Code C-Gate Review R2**: pending quick verification on updated HEAD.
 
 ## Open Gaps
 
 - NOT RUN: full workspace `cargo test --workspace`, live browser Playwright screenshot capture, and native Xcode / Gradle builds (no native mobile files modified; targeted package/crate suites and typechecks cover every changed boundary).
-- Non-blocking fix-forward items from C-Gate R1 (P2/P3):
-  - P2: `usage_ledger.rs` mixed-row explicit `status: "blocked"` override and suffixed `providerInstanceId` (`aside-2`) without `driver`.
-  - P2: `scheduler.status` (`crates/goat2-host-ports/src/mcp/scheduler_status.rs`) and CLI `provider list` (`crates/goat2-host-cli/src/cli/output/provider.rs`) when talking to an older remote peer still emitting weekly windows.
-  - P2: `packages/shared/src/usageLimitsBoard.ts` (`limitBoard` currently has 0 production callers in `apps/`).
-  - P3: `apps/web/src/agents/usageSelection.ts` `ASIDE_INSTANCE` colon separator (`aside:2`) and empty-string `driver` fallback.
+- Remaining out-of-scope follow-ups from C-Gate R1:
+  - P2-2: `scheduler.status` (`crates/goat2-host-ports/src/mcp/scheduler_status.rs`) and CLI `provider list` (`crates/goat2-host-cli/src/cli/output/provider.rs`) when talking to an older remote peer still emitting weekly windows.
+  - P2-3: `packages/shared/src/usageLimitsBoard.ts` (`limitBoard` currently has 0 production callers in `apps/`).

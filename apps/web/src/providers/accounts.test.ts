@@ -108,25 +108,27 @@ describe("accounts of a provider", () => {
     expect(accountRemaining({ ...e, usage: usage(16, 40) }, NOW)).toBe(60);
     expect(accountRemaining({ ...e, usage: { ...usage(16), status: "stale" } }, NOW)).toBeNull();
     expect(accountRemaining({ ...e, usage: usage(100) }, Date.parse("2026-12-23T04:00:00.000Z"))).toBeNull();
-    const asideExhausted = {
-      ...e,
-      instanceId: "aside",
-      driver: "aside",
-      usage: {
-        providerInstanceId: "aside",
-        checkedAt: "2026-12-22T11:55:00.000Z",
-        windows: [{ id: "weekly", kind: "weekly", label: "Free · Weekly", usedPercent: 100, exhausted: true, resetsAt: "2027-01-01T00:00:00.000Z" }],
-      },
-    };
-    expect(accountRemaining(asideExhausted, NOW)).toBeNull();
-    expect(accountFull(asideExhausted, "anthropic/claude-opus-5-6", NOW)).toBe(false);
-    expect(modelLimited({
-      ...asideExhausted,
-      usage: {
-        ...asideExhausted.usage,
-        windows: [{ ...asideExhausted.usage.windows[0]!, modelIds: ["anthropic/claude-opus-5-6"] }],
-      },
-    }, "anthropic/claude-opus-5-6", NOW)).toBe(false);
+    for (const instanceId of ["aside", "aside-2", "aside-work"]) {
+      const asideExhausted = {
+        ...e,
+        instanceId,
+        driver: "aside",
+        usage: {
+          providerInstanceId: instanceId,
+          checkedAt: "2026-12-22T11:55:00.000Z",
+          windows: [{ id: "weekly", kind: "weekly", label: "Free · Weekly", usedPercent: 100, exhausted: true, resetsAt: "2027-01-01T00:00:00.000Z" }],
+        },
+      };
+      expect(accountRemaining(asideExhausted, NOW)).toBeNull();
+      expect(accountFull(asideExhausted, "anthropic/claude-opus-5-6", NOW)).toBe(false);
+      expect(modelLimited({
+        ...asideExhausted,
+        usage: {
+          ...asideExhausted.usage,
+          windows: [{ ...asideExhausted.usage.windows[0]!, modelIds: ["anthropic/claude-opus-5-6"] }],
+        },
+      }, "anthropic/claude-opus-5-6", NOW)).toBe(false);
+    }
   });
 
   it("offers the next account only when it is ready, has room and has the model", () => {

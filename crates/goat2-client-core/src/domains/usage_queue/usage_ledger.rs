@@ -544,24 +544,35 @@ fn parse_usage_limits(
             .get("status")
             .and_then(Value::as_str)
             .map(|s| s.trim().to_ascii_lowercase());
-        let status = match status_raw.as_deref() {
-            Some("ready" | "ok" | "available") => {
-                if has_exhausted {
-                    UsageLimitStatus::Blocked
-                } else {
+        let status = if suppress_aside {
+            match status_raw.as_deref() {
+                Some("ready" | "ok" | "available" | "blocked" | "exhausted" | "limited") => {
                     UsageLimitStatus::Ready
                 }
+                Some("paused") => UsageLimitStatus::Paused,
+                Some("reauth" | "unauthenticated") => UsageLimitStatus::Reauth,
+                _ => UsageLimitStatus::Unknown,
             }
-            Some("blocked" | "exhausted" | "limited") => UsageLimitStatus::Blocked,
-            Some("paused") => UsageLimitStatus::Paused,
-            Some("reauth" | "unauthenticated") => UsageLimitStatus::Reauth,
-            _ => {
-                if windows.is_empty() {
-                    UsageLimitStatus::Unknown
-                } else if has_exhausted {
-                    UsageLimitStatus::Blocked
-                } else {
-                    UsageLimitStatus::Ready
+        } else {
+            match status_raw.as_deref() {
+                Some("ready" | "ok" | "available") => {
+                    if has_exhausted {
+                        UsageLimitStatus::Blocked
+                    } else {
+                        UsageLimitStatus::Ready
+                    }
+                }
+                Some("blocked" | "exhausted" | "limited") => UsageLimitStatus::Blocked,
+                Some("paused") => UsageLimitStatus::Paused,
+                Some("reauth" | "unauthenticated") => UsageLimitStatus::Reauth,
+                _ => {
+                    if windows.is_empty() {
+                        UsageLimitStatus::Unknown
+                    } else if has_exhausted {
+                        UsageLimitStatus::Blocked
+                    } else {
+                        UsageLimitStatus::Ready
+                    }
                 }
             }
         };
@@ -631,23 +642,38 @@ fn parse_usage_limits(
     accounts
 }
 
+fn is_aside_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.eq_ignore_ascii_case("aside") {
+        return true;
+    }
+    let Some(rest) = trimmed
+        .get(..5)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("aside"))
+        .and_then(|_| trimmed.get(5..))
+    else {
+        return false;
+    };
+    matches!(rest.as_bytes().first(), Some(b'-' | b'_' | b':')) && rest.len() > 1
+}
+
 /// Whether the row is an Aside reading. Aside usually runs models through external provider
 /// connections rather than its built-in subscription, so its built-in quota windows are never shown
-/// or treated as blocking (owner, 2026-12-29). Twin: `shownQuotaWindows` in
+/// or treated as blocking (owner, 2026-12-29). Recognizes numbered/suffixed Aside accounts
+/// (`aside-2`, `aside_2`, `aside:2`, `aside-acp`, `aside_acp`). Twin: `shownQuotaWindows` in
 /// `packages/goat2-client/src/shared/antigravityQuota.ts`.
 fn is_aside_row(row: &Map<String, Value>) -> bool {
-    let is = |key: &str| {
-        row.get(key).and_then(Value::as_str).map(|name| {
-            let trimmed = name.trim();
-            trimmed.eq_ignore_ascii_case("aside")
-                || trimmed.eq_ignore_ascii_case("aside_acp")
-                || trimmed.eq_ignore_ascii_case("aside-acp")
-        })
+    let field = |key: &str| {
+        row.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     };
-    match (is("provider"), is("driver")) {
-        (None, None) => is("providerInstanceId") == Some(true),
-        (provider, driver) => provider == Some(true) || driver == Some(true),
+    if let Some(driver) = field("driver") {
+        return is_aside_name(driver);
     }
+    field("provider").is_some_and(is_aside_name)
+        || field("providerInstanceId").is_some_and(is_aside_name)
 }
 
 /// Whether the row is an Antigravity reading. `gemini` and `google` name the same provider kind, but such

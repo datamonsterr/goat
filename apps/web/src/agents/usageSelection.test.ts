@@ -29,10 +29,20 @@ describe("selectUsage", () => {
     };
     expect(selectUsage(asideUsage, "anthropic/claude-opus-5-6", Date.parse("2026-12-29T10:00:00Z"), "aside").state).toBe("unknown");
     expect(selectUsage(asideUsage, "aside/normal", Date.parse("2026-12-29T10:00:00Z"), "aside_acp").state).toBe("unknown");
-    expect(selectUsage(asideUsage, "anthropic/claude-opus-5-6", Date.parse("2026-12-29T10:00:00Z")).state).toBe("unknown");
-    expect(selectUsage({ ...asideUsage, providerInstanceId: "aside-2" }, "anthropic/claude-opus-5-6", Date.parse("2026-12-29T10:00:00Z")).state).toBe("unknown");
-    // Other providers keep reporting exhausted weekly quota as before.
+    for (const instanceId of ["aside", "aside-2", "aside-3", "aside_2", "aside:2"]) {
+      for (const driver of [undefined, "", "   "]) {
+        expect(
+          selectUsage({ ...asideUsage, providerInstanceId: instanceId }, "anthropic/claude-opus-5-6", Date.parse("2026-12-29T10:00:00Z"), driver).state,
+        ).toBe("unknown");
+      }
+    }
+    // Other providers keep reporting exhausted weekly quota as before (even with explicit driver).
     expect(selectUsage({ ...asideUsage, providerInstanceId: "codex" }, "gpt-6-luna", Date.parse("2026-12-29T10:00:00Z"), "codex")).toMatchObject({
+      state: "value",
+      remainingPercent: 0,
+      exhausted: true,
+    });
+    expect(selectUsage({ ...asideUsage, providerInstanceId: "aside:2" }, "gpt-6-luna", Date.parse("2026-12-29T10:00:00Z"), "codex")).toMatchObject({
       state: "value",
       remainingPercent: 0,
       exhausted: true,

@@ -987,26 +987,30 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
     ).not.toBeNull();
   });
 
-  it("never renders Quota reached pill for Aside even when an older host reports Free · Weekly at 100%", () => {
+  it("never renders Quota reached pill for Aside (primary, numbered, or named) even when an older host reports Free · Weekly at 100%", () => {
+    const asideWindow = {
+      id: "weekly",
+      kind: "weekly",
+      label: "Free · Weekly",
+      usedPercent: 100,
+      exhausted: true,
+      resetsAt: "2027-01-01T00:00:00.000Z",
+    };
+    const makeAsideEntry = (instanceId: string) => ({
+      instanceId,
+      driver: "aside",
+      enabled: true,
+      probe: { installed: true, status: "ready", auth: { status: "authenticated" }, models: [], checkedAt: "2026-12-29T00:00:00Z" },
+      usage: {
+        providerInstanceId: instanceId,
+        checkedAt: "2026-12-29T00:00:00Z",
+        windows: [asideWindow],
+      },
+    }) as unknown as ServerProviderEntry;
     const entries: ServerProviderEntry[] = [
-      {
-        instanceId: "aside",
-        driver: "aside",
-        enabled: true,
-        probe: { installed: true, status: "ready", auth: { status: "authenticated" }, models: [], checkedAt: "2026-12-29T00:00:00Z" },
-        usage: {
-          providerInstanceId: "aside",
-          checkedAt: "2026-12-29T00:00:00Z",
-          windows: [{
-            id: "weekly",
-            kind: "weekly",
-            label: "Free · Weekly",
-            usedPercent: 100,
-            exhausted: true,
-            resetsAt: "2027-01-01T00:00:00.000Z",
-          }],
-        },
-      } as unknown as ServerProviderEntry,
+      makeAsideEntry("aside"),
+      makeAsideEntry("aside-2"),
+      makeAsideEntry("aside-work"),
       {
         instanceId: "codex",
         driver: "codex",
@@ -1064,6 +1068,8 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
       state: {
         cards: {
           "t-aside": makeCard("aside", "anthropic/claude-opus-5-6"),
+          "t-aside-2": makeCard("aside-2", "anthropic/claude-opus-5-6"),
+          "t-aside-work": makeCard("aside-work", "anthropic/claude-opus-5-6"),
           "t-codex": makeCard("codex", "gpt-6-luna"),
         },
         bots: {},
@@ -1100,8 +1106,10 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
         ),
       );
 
-    renderThread("t-aside", "aside", "aside");
-    expect(host.querySelector("[data-composer-usage-chip]")).toBeNull();
+    for (const instanceId of ["aside", "aside-2", "aside-work"]) {
+      renderThread(`t-${instanceId}`, instanceId, "aside");
+      expect(host.querySelector("[data-composer-usage-chip]")).toBeNull();
+    }
 
     renderThread("t-codex", "codex", "codex");
     const codexChip = host.querySelector('[data-composer-usage-chip="exhausted"]');

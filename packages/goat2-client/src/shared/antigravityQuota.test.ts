@@ -36,7 +36,7 @@ describe("Antigravity quota windows", () => {
 
   it("suppresses Aside built-in subscription quota windows across all helpers", () => {
     const ASIDE_WEEKLY = [w("weekly", "weekly", "Free · Weekly")];
-    for (const driver of ["aside", "Aside", " aside ", "aside_acp", "aside-acp"]) {
+    for (const driver of ["aside", "Aside", " aside ", "aside_acp", "aside-acp", "aside-2", "aside_2", "aside:2"]) {
       expect(shownQuotaWindows(driver, ASIDE_WEEKLY)).toEqual([]);
       expect(summaryQuotaWindows(driver, ASIDE_WEEKLY)).toEqual([]);
       expect(quotaWindowsForModel(driver, ASIDE_WEEKLY, "anthropic/claude-opus-5-6")).toEqual([]);
