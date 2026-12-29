@@ -148,7 +148,7 @@ fun GoatAccountCard(
         val account = snapshot.account
         when {
             snapshot.status == CloudAccountStatus.AWAITING_APPROVAL && approval != null -> {
-                ApprovalPanel(approval)
+                ApprovalPanel(approval, callbacks.onCancelSignIn)
             }
             browser != null -> {
                 BrowserPanel(browser, callbacks)
@@ -173,8 +173,9 @@ fun GoatAccountCard(
 }
 
 @Composable
-private fun ApprovalPanel(approval: PendingMachineApproval) {
+private fun ApprovalPanel(approval: PendingMachineApproval, onCancel: () -> Unit) {
     val colors = GoatTheme.colors
+    val cancelLabel = stringResource(R.string.action_cancel)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             CloudAccountFormat.approvalTitle(approval.machineName),
@@ -193,6 +194,15 @@ private fun ApprovalPanel(approval: PendingMachineApproval) {
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(),
         )
+        TextButton(
+            onClick = onCancel,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .semantics { contentDescription = cancelLabel },
+        ) {
+            Text(cancelLabel, color = colors.foregroundMuted, style = MaterialTheme.typography.labelMedium)
+        }
     }
 }
 

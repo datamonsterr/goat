@@ -111,7 +111,7 @@ object RustCloudAuthManagerAdapter {
     private const val MIN_OAUTH_STATE_LEN = 16
     private const val RUST_DEFAULT_VAULT_NAMESPACE = "goat.cloud.default"
     private val VAULT_NAMESPACE_REGEX = Regex("^[A-Za-z0-9._-]{1,128}$")
-    internal val ALLOWED_SCHEMES = setOf("goat2", "goat2-dev", "goat2-preview", "goat2-native", "goat2-native-dev", "goat2-native-preview")
+    internal val ALLOWED_SCHEMES = setOf("goat2", "goat2-dev", "goat2-preview", "goat2-native", "goat2-native-dev")
 
     @Volatile
     private var factoryOverride: ((RustSecretStoreBridge, RustDpopSignerBridge, FfiCloudAuthConfig) -> RustCloudAuthManagerBinding)? = null
