@@ -27,7 +27,7 @@ Aside users usually run external provider accounts (e.g. Anthropic, OpenAI) thro
 
 | Branch | Owner (lane/thread) | Scope | Tip SHA (date) |
 |---|---|---|---|
-| `goat/4cf356d7` | C2 fix lane | Aside built-in quota suppression (TS, Web, Rust core, ACP probe) | recorded in PR bundle (2026-12-29) |
+| `goat/4cf356d7` | C2 fix lane | Aside built-in quota suppression (TS, Web, Rust core, ACP probe) | `0ea7970765` (code) + devlog update (2026-12-29) |
 
 ## Verification Proofs
 
@@ -41,7 +41,7 @@ Aside users usually run external provider accounts (e.g. Anthropic, OpenAI) thro
   - `apps/web/src/composer/V1ThreadComposer.test.tsx`
   - `crates/goat2-client-core/src/domains/usage_queue/tests_usage.rs` (`aside_limits_suppress_builtin_subscription_windows`)
   - `crates/goat2-engine-acp/src/probe_aside_tests.rs` (`aside_usage_meta_to_snapshot_suppresses_weekly_windows_and_keeps_spendable_credits`)
-- **GREEN after implementation**:
+- **GREEN after implementation** (commit `0ea7970765fd129f7090a2d88daafd63bd663700`):
   - `pnpm --filter @goat2/client exec vitest run src/shared/antigravityQuota.test.ts` (4/4)
   - `pnpm --filter @goat2/shared exec vp test run src/usageLimits.antigravity.test.ts` (2/2)
   - `pnpm --filter @goat2/usage-model exec vitest run src/limits.test.ts` (17/17)
@@ -52,9 +52,14 @@ Aside users usually run external provider accounts (e.g. Anthropic, OpenAI) thro
   - `cargo clippy -p goat2-client-core -p goat2-engine-acp --tests -- -D warnings` (exit 0)
   - `cargo fmt --all --check` (exit 0)
   - `pnpm check:parity` (0 findings)
-  - `node scripts/check-discipline.ts origin/goat2 HEAD` (run on final commit)
-- **Code C-Gate review**: pending independent `antigravity-3` (`gemini-4-neon`, `high`) pass on committed HEAD (updated below on completion).
+  - `node scripts/check-discipline.ts origin/goat2 HEAD` (`discipline: 0 finding(s)`)
+- **Code C-Gate Review R1**: **PASS** (0 P0, 0 P1; 3 P2, 1 P3 fix-forward) on `0ea7970765fd129f7090a2d88daafd63bd663700` by independent reviewer (`antigravity-3`, `gemini-4-neon`, `high`, `thr_9e536f7db1f3a8e6c6f18058637b8cdf`).
 
 ## Open Gaps
 
-- NOT RUN: full workspace `cargo test --workspace` and live browser Playwright / native Xcode / Gradle builds (no native mobile files modified; targeted package/crate suites and typechecks cover every changed boundary).
+- NOT RUN: full workspace `cargo test --workspace`, live browser Playwright screenshot capture, and native Xcode / Gradle builds (no native mobile files modified; targeted package/crate suites and typechecks cover every changed boundary).
+- Non-blocking fix-forward items from C-Gate R1 (P2/P3):
+  - P2: `usage_ledger.rs` mixed-row explicit `status: "blocked"` override and suffixed `providerInstanceId` (`aside-2`) without `driver`.
+  - P2: `scheduler.status` (`crates/goat2-host-ports/src/mcp/scheduler_status.rs`) and CLI `provider list` (`crates/goat2-host-cli/src/cli/output/provider.rs`) when talking to an older remote peer still emitting weekly windows.
+  - P2: `packages/shared/src/usageLimitsBoard.ts` (`limitBoard` currently has 0 production callers in `apps/`).
+  - P3: `apps/web/src/agents/usageSelection.ts` `ASIDE_INSTANCE` colon separator (`aside:2`) and empty-string `driver` fallback.
