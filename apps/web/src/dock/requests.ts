@@ -17,7 +17,6 @@
 // it names. A request whose item is not loaded yet (an older page) fails closed: it docks with its summary, can only be
 // dismissed, and no answer is built for it (unloaded); the dock loads older pages to find the item. An approval whose text
 // may not be whole (approvalText.ts) can only be declined.
-import { computerUseAppName as resolveComputerUseAppName } from "@goat2/client/work-log";
 import { RuntimeRequestId, type ProviderApprovalOption, type ProviderRequestKind } from "@goat2/contracts";
 import { isKnownTurnItem, type CodeCellApprovalMeta, type RequestHandoff, type RequestSecret } from "@goat2/contracts-rs";
 import type {
@@ -190,11 +189,8 @@ function computerUseAppDetail(reason: string): string {
 /** The app's name on a card: "Finder" from the host's title, else the id the request names. */
 function computerUseAppName(r: Goat2OpenRequest): string {
   const app = r.computerUseApp?.app?.trim() ?? "";
-  if (!app) return "";
-  const fromTitle = r.requestId.startsWith("cua_")
-    ? CUA_HOST_APP_TITLE_PATTERN.exec(r.summary.trim())?.[1]?.trim() || undefined
-    : undefined;
-  return resolveComputerUseAppName(fromTitle ? { name: fromTitle } : null, { bundleId: app }) ?? "";
+  if (!app || !r.requestId.startsWith("cua_")) return app;
+  return CUA_HOST_APP_TITLE_PATTERN.exec(r.summary.trim())?.[1]?.trim() || app;
 }
 
 function extractComputerUseTarget(r: Goat2OpenRequest): { readonly target: string; readonly isAppTarget: boolean } | null {
