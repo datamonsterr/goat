@@ -156,6 +156,7 @@ async fn hub_android_shutdown(
     state.record(|log| log.shutdowns.push(id.clone()));
     let hold = state.android_shutdown_hold_ms.load(Ordering::SeqCst);
     if hold > 0 {
+        // discipline-allow: test-fixed-sleep simulated server-side hold so tests can cancel an in-flight Android shutdown
         tokio::time::sleep(std::time::Duration::from_millis(hold)).await;
     }
     let mut devices = state.devices.lock().unwrap_or_else(|p| p.into_inner());
@@ -263,6 +264,7 @@ async fn hub_avcc(State(state): State<Arc<FakeHubState>>) -> Response {
         futures_util::stream::unfold((guard, 0u64, stop), |(guard, n, mut stop)| async move {
             if n > 0 {
                 tokio::select! {
+                    // discipline-allow: test-fixed-sleep fake stream server frame pacing interval
                     () = tokio::time::sleep(FAKE_MJPEG_FRAME_INTERVAL) => {}
                     _ = stop.changed() => return None,
                 }
@@ -394,6 +396,7 @@ async fn hub_mjpeg(
         futures_util::stream::unfold((guard, 0u64, stop), |(guard, n, mut stop)| async move {
             if n > 0 {
                 tokio::select! {
+                    // discipline-allow: test-fixed-sleep fake stream server frame pacing interval
                     () = tokio::time::sleep(FAKE_MJPEG_FRAME_INTERVAL) => {}
                     _ = stop.changed() => return None,
                 }

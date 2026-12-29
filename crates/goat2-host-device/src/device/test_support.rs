@@ -19,13 +19,13 @@ use tokio::task::JoinHandle;
 #[cfg(feature = "native-rust-ios")]
 pub mod bridge_phone;
 mod faults;
-mod hub_routes;
-mod hub_state;
+mod hub_routes_tests;
+mod hub_state_tests;
 
 pub use faults::FakeAndroidTools;
-pub use hub_state::{FakeHubDevice, FakeHubLog, FakeHubState, fake_png, real_png};
+pub use hub_state_tests::{FakeHubDevice, FakeHubLog, FakeHubState, fake_png, real_png};
 
-use hub_routes::fake_hub_router;
+use hub_routes_tests::fake_hub_router;
 
 use super::android_tools::AndroidTools;
 use super::host::{DeviceHost, HostPhaseFn};

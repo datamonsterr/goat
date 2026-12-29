@@ -21,7 +21,7 @@ Decompose the final 3 remaining non-`physical_ios` >1,000L / cliff Rust files (`
 
 ## Decisions
 1. **Structural decomposition with zero public API or test loss:**
-   - `device/test_support.rs` (1,007L) -> `test_support.rs` (291L, `FakeDeviceHost` + `FakeServer` + test setup helpers), `test_support/hub_state.rs` (310L, `FakeHubDevice`/`FakeHubLog`/`FakeHubState` + PNG fixtures), `test_support/hub_routes.rs` (420L, Axum routes and WS/MJPEG/AVCC handlers). All existing `pub` exports preserved at `device::test_support::*`.
+   - `device/test_support.rs` (1,007L) -> `test_support.rs` (291L, `FakeDeviceHost` + `FakeServer` + test setup helpers), `test_support/hub_state_tests.rs` (310L, `FakeHubDevice`/`FakeHubLog`/`FakeHubState` + PNG fixtures), `test_support/hub_routes_tests.rs` (420L, Axum routes and WS/MJPEG/AVCC handlers; `*_tests.rs` suffix matches `route_wire_classification::is_test_file`). All existing `pub` exports preserved at `device::test_support::*`.
    - `protocol_v2_tests/permissions_and_events.rs` (1,142L) -> `permissions_and_events.rs` (48L, shared helpers), `permissions_and_events/permissions_and_steering.rs` (480L, 9 tests), `permissions_and_events/finalize_and_media.rs` (451L, 9 tests), `permissions_and_events/auto_shell.rs` (170L, 3 tests). All 21 tests preserved verbatim.
    - `forge/native/http.rs` (1,000L) -> `http.rs` (48L, module docs & re-exports), `http/client.rs` (446L, `ForgeHttpClient` + `send` loop + body reader), `http/types.rs` (373L, config/method/error/auth/request builders), `http/response.rs` (161L, `ForgeResponse` + status mapping + `Retry-After` parsing).
 2. **Production `.unwrap()` / `.expect()` hardening (36 genuine production sites eliminated):**
@@ -37,7 +37,7 @@ Decompose the final 3 remaining non-`physical_ios` >1,000L / cliff Rust files (`
    - `device/operations.rs` (5) & `device/actions_android.rs` (3): `OnceLock<Option<Regex>>` / `LazyLock<Option<Regex>>` with unit tests asserting every pattern compiles and matches.
    - **Intentionally kept explicit `.expect()` sites (not hidden behind fallbacks or fake panics):**
      - `device/proxy.rs` (`build_hub_http_client`, 1 site): kept explicit `.expect("build device hub HTTP client")` after C4 review P2 noted that falling back to `reqwest::Client::new()` both drops `no_proxy()` (risking proxy exposure for loopback hub traffic) and still panics inside `reqwest::Client::new()`.
-     - `device/test_support.rs` (4) and `device/test_support/hub_state.rs` (1): `#[cfg(any(test, feature = "test-support"))]` test-helper assertions, left untouched.
+     - `device/test_support.rs` (4) and `device/test_support/hub_state_tests.rs` (1): `#[cfg(any(test, feature = "test-support"))]` test-helper assertions, left untouched.
 3. **Cross-Model C4 Pre-PR Review (Round 1, `anthropic/claude-opus-5-6`, `high`, `full-access`):**
    - Reviewed commit `b333a74519bca1709486273a289bf37aefd67c17` -> Verdict: **APPROVE** (0 P0, 0 P1, 1 P2, 3 P3s).
    - Addressed all 4 non-blocking findings (restored `proxy.rs` explicit `.expect(...)` to preserve `no_proxy()`, added fail-closed `all_rules_compiled()` gate in `merge_proof.rs`, refined `contains_word` description, updated devlog proofs/SHAs).
