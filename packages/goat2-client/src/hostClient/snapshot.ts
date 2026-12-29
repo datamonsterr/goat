@@ -39,14 +39,16 @@ export abstract class HostClientSnapshot extends HostClientState {
    */
   protected flushStreamDrafts(): boolean {
     if (!this.streamDraft.hasPending()) return false;
+    const prevThreads = this.snapshot.state.threads;
     const flushed = this.streamDraft.flush(this.snapshot.state);
     if (flushed.state === this.snapshot.state) return false;
-    if (flushed.changedThreads.size > 0) {
+    if (this.threadChunksSyncedRef === prevThreads && flushed.changedThreads.size > 0) {
       const writes: ChunkedCowWrite<ThreadView>[] = [];
       for (const id of flushed.changedThreads) {
         writes.push({ key: id, value: flushed.state.threads[id] });
       }
       this.threadChunks = this.threadChunks.applyBatch(writes);
+      this.threadChunksSyncedRef = flushed.state.threads;
     }
     this.snapshot = { ...this.snapshot, state: flushed.state };
     return true;
@@ -84,16 +86,20 @@ export abstract class HostClientSnapshot extends HostClientState {
     this.notifyScheduled = true;
     this.platform.requestAnimationFrame(() => this.notifyNow());
   }
-  private syncThreadChunks(before: Readonly<Record<string, ThreadView>>, after: Readonly<Record<string, ThreadView>>): void {
-    if (before === after) return;
+  private syncThreadChunks(after: Readonly<Record<string, ThreadView>>): void {
+    const synced = this.threadChunksSyncedRef;
+    if (synced === after) return;
     const writes: ChunkedCowWrite<ThreadView>[] = [];
     for (const id in after) {
-      if (after[id] !== before[id]) writes.push({ key: id, value: after[id] });
+      if (synced === null || after[id] !== synced[id]) writes.push({ key: id, value: after[id] });
     }
-    for (const id in before) {
-      if (!(id in after)) writes.push({ key: id, value: undefined });
+    if (synced !== null) {
+      for (const id in synced) {
+        if (!(id in after)) writes.push({ key: id, value: undefined });
+      }
     }
     if (writes.length > 0) this.threadChunks = this.threadChunks.applyBatch(writes);
+    this.threadChunksSyncedRef = after;
   }
   protected writeCard(id: string, card: ThreadCard | null) {
     // Always copy on the first write of a new cardDraft batch: getSnapshot() no longer flushes cardDraft, so mutating
@@ -232,7 +238,7 @@ export abstract class HostClientSnapshot extends HostClientState {
     const prevThreadChunks = this.lastNotifiedThreadChunks;
     this.lastNotifiedSnapshot = after;
     this.lastNotifiedCardsPublishVersion = this.cardsPublishVersion;
-    this.syncThreadChunks(before.state.threads, after.state.threads);
+    this.syncThreadChunks(after.state.threads);
     const changedThreadChunks = this.threadChunks.changedChunksSince(prevThreadChunks);
     this.lastNotifiedThreadChunks = this.threadChunks;
     for (const cb of this.listeners) cb();
@@ -246,20 +252,30 @@ export abstract class HostClientSnapshot extends HostClientState {
       before.accessRefused !== after.accessRefused;
 
     if (this.threadListeners.size > 0 && (globalChanged || changedThreadChunks.length > 0)) {
-      for (const [threadId, cbs] of [...this.threadListeners]) {
+      const entries = this.threadListeners.size === 1 ? this.threadListeners : [...this.threadListeners];
+      for (const [threadId, cbs] of entries) {
         if (globalChanged || before.state.threads[threadId] !== after.state.threads[threadId]) {
-          for (const cb of [...cbs]) {
-            if (cbs.has(cb)) cb();
+          if (cbs.size === 1) {
+            for (const cb of cbs) cb();
+          } else {
+            for (const cb of [...cbs]) {
+              if (cbs.has(cb)) cb();
+            }
           }
         }
       }
     }
 
     if (this.toolOutputListeners.size > 0 && (globalChanged || before.state.toolOutput !== after.state.toolOutput)) {
-      for (const [threadId, cbs] of [...this.toolOutputListeners]) {
+      const entries = this.toolOutputListeners.size === 1 ? this.toolOutputListeners : [...this.toolOutputListeners];
+      for (const [threadId, cbs] of entries) {
         if (globalChanged || before.state.toolOutput[threadId] !== after.state.toolOutput[threadId]) {
-          for (const cb of [...cbs]) {
-            if (cbs.has(cb)) cb();
+          if (cbs.size === 1) {
+            for (const cb of cbs) cb();
+          } else {
+            for (const cb of [...cbs]) {
+              if (cbs.has(cb)) cb();
+            }
           }
         }
       }
@@ -279,8 +295,12 @@ export abstract class HostClientSnapshot extends HostClientState {
         before.state.botWork !== after.state.botWork ||
         before.state.proactiveStatus !== after.state.proactiveStatus)
     ) {
-      for (const cb of [...this.cardsListeners]) {
-        if (this.cardsListeners.has(cb)) cb();
+      if (this.cardsListeners.size === 1) {
+        for (const cb of this.cardsListeners) cb();
+      } else {
+        for (const cb of [...this.cardsListeners]) {
+          if (this.cardsListeners.has(cb)) cb();
+        }
       }
     }
 
