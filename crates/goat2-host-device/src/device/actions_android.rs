@@ -23,9 +23,9 @@ pub(crate) fn android_shell_word(value: &str) -> String {
     }
 }
 fn is_landscape_native(size: &str) -> bool {
-    static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"size: (\d+)x(\d+)").unwrap());
-    RE.captures_iter(size)
-        .last()
+    static RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"size: (\d+)x(\d+)").ok());
+    RE.as_ref()
+        .and_then(|re| re.captures_iter(size).last())
         .and_then(|c| Some((c[1].parse::<u64>().ok()?, c[2].parse::<u64>().ok()?)))
         .is_some_and(|(w, h)| w > h)
 }
@@ -425,10 +425,10 @@ const SHAKE_PULSE_GAP: std::time::Duration = std::time::Duration::from_millis(80
 
 /// Reads the emulator console's `sensor get acceleration` reply as an `x:y:z` value to restore.
 fn parse_emu_acceleration(reply: &str) -> Option<String> {
-    static RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"acceleration\s*[=:]\s*(-?[0-9.]+):(-?[0-9.]+):(-?[0-9.]+)").unwrap()
+    static RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(r"acceleration\s*[=:]\s*(-?[0-9.]+):(-?[0-9.]+):(-?[0-9.]+)").ok()
     });
-    let caps = RE.captures(reply)?;
+    let caps = RE.as_ref()?.captures(reply)?;
     let axes: Vec<f64> = (1..=3)
         .map(|i| caps[i].parse::<f64>().ok().filter(|v| v.is_finite()))
         .collect::<Option<_>>()?;
@@ -486,11 +486,11 @@ async fn shake_emulator(serial: &str) -> Result<(), DeviceError> {
     })
 }
 pub(crate) fn parse_foreground_app(raw: &str) -> Option<DeviceForegroundApp> {
-    static RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"m(?:CurrentFocus|FocusedApp)=\w+\{[^ ]+ u\d+ ([^/ ]+)/").unwrap()
+    static RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(r"m(?:CurrentFocus|FocusedApp)=\w+\{[^ ]+ u\d+ ([^/ ]+)/").ok()
     });
     Some(DeviceForegroundApp {
-        id: RE.captures(raw)?.get(1)?.as_str().to_owned(),
+        id: RE.as_ref()?.captures(raw)?.get(1)?.as_str().to_owned(),
         name: None,
         version: None,
     })
@@ -838,5 +838,21 @@ mod tests {
                 "unsupported"
             );
         }
+    }
+
+    #[test]
+    fn static_android_parsers_compile_and_match() {
+        assert!(is_landscape_native("Physical size: 2400x1080"));
+        assert!(!is_landscape_native("Physical size: 1080x2400"));
+        assert_eq!(
+            parse_emu_acceleration("acceleration = 0:9.81:0").as_deref(),
+            Some("0:9.81:0")
+        );
+        assert_eq!(
+            parse_foreground_app("mCurrentFocus=Window{abc u0 com.example/.Main}")
+                .map(|app| app.id)
+                .as_deref(),
+            Some("com.example")
+        );
     }
 }

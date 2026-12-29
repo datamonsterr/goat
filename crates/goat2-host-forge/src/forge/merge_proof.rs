@@ -62,33 +62,36 @@ static TOKEN_RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
         ),
     ]
     .into_iter()
-    .map(|(id, pattern)| (id, Regex::new(pattern).expect("merge proof token rule")))
+    .filter_map(|(id, pattern)| Regex::new(pattern).ok().map(|re| (id, re)))
     .collect()
 });
 
 /// apiKey = "...", password: '...': a long quoted literal assigned to a credential-named key.
-static SECRET_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
+static SECRET_ASSIGNMENT: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
         r#"(?i)([A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|passw(?:or)?d|access[_-]?key|private[_-]?key|credential)[A-Za-z0-9_.-]*)["']?\s*[:=]\s*["']([^"'\s]{16,})["']"#,
     )
-    .expect("merge proof assignment rule")
+    .ok()
 });
 
-static JS_DEBUG_PRINT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bconsole\.(?:log|debug|trace)\s*\(").expect("rule"));
-static JS_DEBUGGER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*debugger\s*;?\s*$").expect("rule"));
-static JS_FOCUSED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:\b(?:it|describe|test|context)\.only\s*\(|^\s*f(?:it|describe)\s*\()")
-        .expect("rule")
+static JS_DEBUG_PRINT: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\bconsole\.(?:log|debug|trace)\s*\(").ok());
+static JS_DEBUGGER: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^\s*debugger\s*;?\s*$").ok());
+static JS_FOCUSED: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?:\b(?:it|describe|test|context)\.only\s*\(|^\s*f(?:it|describe)\s*\()").ok()
 });
-static RUST_DBG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bdbg!\s*\(").expect("rule"));
-static RUST_DEBUG_PRINT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"\be?print(?:ln)?!\s*\(\s*"[^"]*\bDEBUG\b"#).expect("rule"));
-static PY_DEBUGGER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:\bbreakpoint\(\s*\)|\bi?pdb\.set_trace\s*\()").expect("rule"));
-static RB_DEBUGGER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:\bbinding\.pry\b|^\s*byebug\b)").expect("rule"));
+static RUST_DBG: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\bdbg!\s*\(").ok());
+static RUST_DEBUG_PRINT: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"\be?print(?:ln)?!\s*\(\s*"[^"]*\bDEBUG\b"#).ok());
+static PY_DEBUGGER: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?:\bbreakpoint\(\s*\)|\bi?pdb\.set_trace\s*\()").ok());
+static RB_DEBUGGER: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?:\bbinding\.pry\b|^\s*byebug\b)").ok());
+
+fn optional_regex_is_match(re: &Option<Regex>, content: &str) -> bool {
+    re.as_ref().is_some_and(|pattern| pattern.is_match(content))
+}
 
 /// Scan one diff page: [scan], and incomplete when the page itself is cut, withholds files or
 /// continues on a next page.
@@ -333,7 +336,9 @@ impl Scan {
             }
         }
         if !secret
-            && let Some(found) = SECRET_ASSIGNMENT.captures(content)
+            && let Some(found) = SECRET_ASSIGNMENT
+                .as_ref()
+                .and_then(|re| re.captures(content))
             && !is_placeholder(&found[2])
         {
             let rule = ("secret-assignment", Category::Secret, Severity::Warn);
@@ -589,31 +594,27 @@ fn debug_rule(path: &str, content: &str) -> Option<&'static str> {
     }
     match extension(path) {
         "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts" | "vue" | "svelte" => {
-            if JS_FOCUSED.is_match(content) {
+            if optional_regex_is_match(&JS_FOCUSED, content) {
                 Some("focused-test")
-            } else if JS_DEBUGGER.is_match(content) {
+            } else if optional_regex_is_match(&JS_DEBUGGER, content) {
                 Some("debugger-statement")
-            } else if JS_DEBUG_PRINT.is_match(content) {
+            } else if optional_regex_is_match(&JS_DEBUG_PRINT, content) {
                 Some("debug-print")
             } else {
                 None
             }
         }
         "rs" => {
-            if RUST_DBG.is_match(content) {
+            if optional_regex_is_match(&RUST_DBG, content) {
                 Some("debug-macro")
-            } else if RUST_DEBUG_PRINT.is_match(content) {
+            } else if optional_regex_is_match(&RUST_DEBUG_PRINT, content) {
                 Some("debug-print")
             } else {
                 None
             }
         }
-        "py" => PY_DEBUGGER
-            .is_match(content)
-            .then_some("debugger-statement"),
-        "rb" => RB_DEBUGGER
-            .is_match(content)
-            .then_some("debugger-statement"),
+        "py" => optional_regex_is_match(&PY_DEBUGGER, content).then_some("debugger-statement"),
+        "rb" => optional_regex_is_match(&RB_DEBUGGER, content).then_some("debugger-statement"),
         _ => None,
     }
 }
@@ -624,11 +625,13 @@ fn excerpt(content: &str) -> String {
     for (_, pattern) in TOKEN_RULES.iter() {
         text = pattern.replace_all(&text, MASK).into_owned();
     }
-    text = SECRET_ASSIGNMENT
-        .replace_all(&text, |caps: &regex::Captures<'_>| {
-            caps[0].replace(&caps[2], MASK)
-        })
-        .into_owned();
+    if let Some(secret_assignment) = SECRET_ASSIGNMENT.as_ref() {
+        text = secret_assignment
+            .replace_all(&text, |caps: &regex::Captures<'_>| {
+                caps[0].replace(&caps[2], MASK)
+            })
+            .into_owned();
+    }
     if env_secret(&text)
         && let Some((key, _)) = text.split_once('=')
     {
@@ -644,3 +647,21 @@ fn excerpt(content: &str) -> String {
 #[cfg(test)]
 #[path = "merge_proof_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod static_rule_tests {
+    use super::*;
+
+    #[test]
+    fn all_static_merge_proof_regexes_compile() {
+        assert_eq!(TOKEN_RULES.len(), 6);
+        assert!(SECRET_ASSIGNMENT.is_some());
+        assert!(JS_DEBUG_PRINT.is_some());
+        assert!(JS_DEBUGGER.is_some());
+        assert!(JS_FOCUSED.is_some());
+        assert!(RUST_DBG.is_some());
+        assert!(RUST_DEBUG_PRINT.is_some());
+        assert!(PY_DEBUGGER.is_some());
+        assert!(RB_DEBUGGER.is_some());
+    }
+}

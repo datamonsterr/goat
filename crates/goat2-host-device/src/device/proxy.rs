@@ -83,7 +83,13 @@ pub(crate) fn build_hub_http_client() -> reqwest::Client {
         .connect_timeout(Duration::from_secs(5))
         .pool_max_idle_per_host(16)
         .build()
-        .expect("build device hub HTTP client")
+        .unwrap_or_else(|err| {
+            tracing::warn!(
+                error = %err,
+                "device hub HTTP client builder failed; falling back to default client"
+            );
+            reqwest::Client::new()
+        })
 }
 
 /// Build the Axum router serving `/api/device/*`, `/api/device-hub/ticket`, and `/api/device-hub/{*path}`.
