@@ -259,4 +259,84 @@ describe("packages/goat2-client V8 GC & memory bounds", () => {
     unwatchB();
     client.close();
   });
+
+  it("handles re-entrant sole listeners without infinite loops or spurious sibling wakes and syncs hydrated thread removal", () => {
+    const { client, deliver } = setup({
+      cache: {
+        load: () => ({
+          cards: {},
+          bots: {},
+          lines: {
+            "t-cached": [makeLine(1, "thread.renamed")],
+          },
+        }),
+        save: () => {},
+      },
+    });
+
+    // Hydrated thread eviction on the very first state mutation wakes subscribeThread (threadChunksSyncedRef seeded).
+    const onCachedRemoved = vi.fn();
+    const unsubCached = client.subscribeThread("t-cached", onCachedRemoved);
+    const internal = client as unknown as {
+      setState(next: ReturnType<typeof client.getSnapshot>["state"]): void;
+    };
+    const prevState = client.getSnapshot().state;
+    expect(prevState.threads["t-cached"]).toBeDefined();
+    internal.setState({ ...prevState, threads: {} });
+    expect(onCachedRemoved).toHaveBeenCalledTimes(1);
+    unsubCached();
+
+    // Sole thread listener unsubscribes + re-subscribes itself and adds a sibling during notify(): must fire once,
+    // never loop infinitely, and never spuriously notify the newly added sibling in the same tick.
+    const unwatch = client.watchThread("t-reent");
+    const subId = client.getSnapshot().state.threads["t-reent"]?.subId;
+    expect(subId).toBeTruthy();
+    const sibling = vi.fn();
+    let calls = 0;
+    let unsubSelf = () => {};
+    const self = () => {
+      calls += 1;
+      if (calls === 1) {
+        unsubSelf();
+        unsubSelf = client.subscribeThread("t-reent", self);
+        client.subscribeThread("t-reent", sibling);
+      }
+    };
+    unsubSelf = client.subscribeThread("t-reent", self);
+
+    deliver({
+      type: "text_append",
+      subId: subId!,
+      threadId: "t-reent",
+      itemId: "i1",
+      offset: 0,
+      text: "ping",
+    });
+
+    expect(calls).toBe(1);
+    expect(sibling).toHaveBeenCalledTimes(0);
+
+    // Same re-entrancy guard on sole cardsListeners callback.
+    let cardCalls = 0;
+    const cardSibling = vi.fn();
+    let unsubCardSelf = () => {};
+    const cardSelf = () => {
+      cardCalls += 1;
+      if (cardCalls === 1) {
+        unsubCardSelf();
+        unsubCardSelf = client.subscribeCards(cardSelf);
+        client.subscribeCards(cardSibling);
+      }
+    };
+    unsubCardSelf = client.subscribeCards(cardSelf);
+    const s2 = client.getSnapshot().state;
+    internal.setState({ ...s2, cards: { ...s2.cards } });
+    expect(cardCalls).toBe(1);
+    expect(cardSibling).toHaveBeenCalledTimes(0);
+
+    unsubSelf();
+    unsubCardSelf();
+    unwatch();
+    client.close();
+  });
 });

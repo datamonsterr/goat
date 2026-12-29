@@ -56,7 +56,7 @@ function stringRecordEqual(a: Readonly<Record<string, string>>, b: Readonly<Reco
   if (a === b) return true;
   const keys = Object.keys(a);
   if (keys.length !== Object.keys(b).length) return false;
-  for (const k of keys) if (a[k] !== b[k]) return false;
+  for (const k of keys) if (!Object.prototype.hasOwnProperty.call(b, k) || a[k] !== b[k]) return false;
   return true;
 }
 

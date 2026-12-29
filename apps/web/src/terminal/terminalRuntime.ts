@@ -177,8 +177,8 @@ export function createTerminalRuntimeStore(deps: TerminalRuntimeDeps) {
     return manualTitles;
   }
 
-  function evictIfNeeded(): void {
-    while (entries.size > MAX_TERMINAL_RUNTIME_ENTRIES) {
+  function evictOneBeforeInsert(): void {
+    while (entries.size >= MAX_TERMINAL_RUNTIME_ENTRIES) {
       let victimKey: string | undefined;
       for (const [k, candidate] of entries) {
         if (candidate.runtime.status !== "running") {
@@ -200,6 +200,8 @@ export function createTerminalRuntimeStore(deps: TerminalRuntimeDeps) {
     const key = keyOf(threadId, terminalId);
     let found = entries.get(key);
     if (!found) {
+      // Evict before inserting so a brand-new "starting" entry can never self-evict when all slots are "running".
+      if (entries.size >= MAX_TERMINAL_RUNTIME_ENTRIES) evictOneBeforeInsert();
       found = {
         runtime: { ...EMPTY_TERMINAL_RUNTIME, manualTitle: titles()[key] ?? null },
         scanner: createOscScanner(),
@@ -212,7 +214,6 @@ export function createTerminalRuntimeStore(deps: TerminalRuntimeDeps) {
         quietTimer: undefined,
       };
       entries.set(key, found);
-      evictIfNeeded();
     } else {
       entries.delete(key);
       entries.set(key, found);

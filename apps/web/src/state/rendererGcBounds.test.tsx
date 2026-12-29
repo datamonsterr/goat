@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HostFrame, HostSettings, ThreadCard } from "@goat2/contracts-rs";
+import type { HostFrame, ThreadCard } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { HostProvider, type HostContextValue } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
@@ -136,18 +136,6 @@ describe("renderer V8 GC, fan-out isolation, and bounded cache guards", () => {
     // Neither installReviewHost, setGoat2RefsClient, nor threadTerminals called getSnapshot on streaming frames.
     expect(subSpy).toHaveBeenCalledTimes(0);
 
-    // Unrelated host_status frame updates accountView only when multiAccountSettings actually changes.
-    emit({
-      type: "host_status",
-      subId: "hs",
-      capabilities: { multiAccountSettings: true },
-    } as unknown as HostFrame);
-    emit({
-      type: "settings",
-      subId: "set",
-      settings: { providerOrder: ["codex"] } as unknown as HostSettings,
-    } as unknown as HostFrame);
-
     stopTerms();
     stopReview();
     unwatch();
@@ -233,6 +221,36 @@ describe("renderer V8 GC, fan-out isolation, and bounded cache guards", () => {
       expect(store.tail("t", lastId)).toBe(`data-${MAX_TERMINAL_RUNTIME_ENTRIES + 14}`);
       expect(store.reclaimIdleTails(true)).toBeGreaterThanOrEqual(1);
       expect(store.tail("t", lastId)).toBe("");
+    });
+
+    it("does not self-evict a newly created entry when all MAX_TERMINAL_RUNTIME_ENTRIES slots are running", () => {
+      let clock = 1_000;
+      const store = createTerminalRuntimeStore({
+        now: () => clock,
+        focusedAndVisible: () => false,
+        storage: null,
+      });
+      const alerts: string[] = [];
+      store.onNeedsYou((e) => alerts.push(`${e.terminalId}:${e.reason}`));
+
+      for (let i = 0; i < MAX_TERMINAL_RUNTIME_ENTRIES; i += 1) {
+        clock += 10;
+        store.output("t", `run-${i}`, i === 0 ? "Continue? [y/N] " : `out-${i}`, false);
+      }
+      expect(store.size()).toBe(MAX_TERMINAL_RUNTIME_ENTRIES);
+
+      // Adding a 129th terminal must evict oldest running ("run-0", clearing its quiet timer) and retain "run-new".
+      clock += 10;
+      store.output("t", "run-new", "fresh-output", false);
+      expect(store.size()).toBe(MAX_TERMINAL_RUNTIME_ENTRIES);
+      expect(store.tail("t", "run-new")).toBe("fresh-output");
+      expect(store.get("t", "run-new").status).toBe("running");
+      expect(store.tail("t", "run-0")).toBe("");
+
+      // run-0's quiet timer must have been cleared on eviction so it never fires a ghost Needs-you alert.
+      clock += 5_000;
+      vi.advanceTimersByTime(5_000);
+      expect(alerts).toEqual([]);
     });
   });
 

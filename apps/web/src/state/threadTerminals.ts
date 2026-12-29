@@ -146,12 +146,13 @@ export class ThreadTerminals {
     onHost();
   }
 
-  /** True when no view holds this registry and no list/open/close request is active. */
+  /** True when no view holds this registry and no list/open/close request or kept hold is active. */
   isIdle(): boolean {
     return (
       this.users === 0 &&
       this.listeners.size === 0 &&
       this.stopClient === null &&
+      this.kept.size === 0 &&
       !this.listing &&
       !this.opening &&
       this.closing.size === 0

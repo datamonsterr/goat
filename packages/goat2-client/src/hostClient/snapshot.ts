@@ -12,6 +12,19 @@ import { HostClientState } from "./state.ts";
 
 type Timer = HostTimer;
 
+/** Runs a listener Set safely without allocating a copy array in the common single-listener case. */
+function invokeListeners(cbs: Set<() => void>): void {
+  if (cbs.size === 1) {
+    // Extract before invoking so unsubscribe+resubscribe or adding a sibling during callback never loops or double-fires.
+    const cb = cbs.values().next().value;
+    if (cb !== undefined) cb();
+    return;
+  }
+  for (const cb of [...cbs]) {
+    if (cbs.has(cb)) cb();
+  }
+}
+
 export abstract class HostClientSnapshot extends HostClientState {
   protected readonly transientPageCards = new Set<string>();
   /** The card watchers and their shared clock (cardWakeAt) as @goat2/client's card watch helpers read them. */
@@ -86,17 +99,18 @@ export abstract class HostClientSnapshot extends HostClientState {
     this.notifyScheduled = true;
     this.platform.requestAnimationFrame(() => this.notifyNow());
   }
-  private syncThreadChunks(after: Readonly<Record<string, ThreadView>>): void {
-    const synced = this.threadChunksSyncedRef;
+  private syncThreadChunks(
+    before: Readonly<Record<string, ThreadView>>,
+    after: Readonly<Record<string, ThreadView>>,
+  ): void {
+    const synced = this.threadChunksSyncedRef ?? before;
     if (synced === after) return;
     const writes: ChunkedCowWrite<ThreadView>[] = [];
     for (const id in after) {
-      if (synced === null || after[id] !== synced[id]) writes.push({ key: id, value: after[id] });
+      if (after[id] !== synced[id]) writes.push({ key: id, value: after[id] });
     }
-    if (synced !== null) {
-      for (const id in synced) {
-        if (!(id in after)) writes.push({ key: id, value: undefined });
-      }
+    for (const id in synced) {
+      if (!(id in after)) writes.push({ key: id, value: undefined });
     }
     if (writes.length > 0) this.threadChunks = this.threadChunks.applyBatch(writes);
     this.threadChunksSyncedRef = after;
@@ -238,7 +252,7 @@ export abstract class HostClientSnapshot extends HostClientState {
     const prevThreadChunks = this.lastNotifiedThreadChunks;
     this.lastNotifiedSnapshot = after;
     this.lastNotifiedCardsPublishVersion = this.cardsPublishVersion;
-    this.syncThreadChunks(after.state.threads);
+    this.syncThreadChunks(before.state.threads, after.state.threads);
     const changedThreadChunks = this.threadChunks.changedChunksSince(prevThreadChunks);
     this.lastNotifiedThreadChunks = this.threadChunks;
     for (const cb of this.listeners) cb();
@@ -252,30 +266,36 @@ export abstract class HostClientSnapshot extends HostClientState {
       before.accessRefused !== after.accessRefused;
 
     if (this.threadListeners.size > 0 && (globalChanged || changedThreadChunks.length > 0)) {
-      const entries = this.threadListeners.size === 1 ? this.threadListeners : [...this.threadListeners];
-      for (const [threadId, cbs] of entries) {
-        if (globalChanged || before.state.threads[threadId] !== after.state.threads[threadId]) {
-          if (cbs.size === 1) {
-            for (const cb of cbs) cb();
-          } else {
-            for (const cb of [...cbs]) {
-              if (cbs.has(cb)) cb();
-            }
+      if (this.threadListeners.size === 1) {
+        const only = this.threadListeners.entries().next().value;
+        if (only !== undefined) {
+          const [threadId, cbs] = only;
+          if (globalChanged || before.state.threads[threadId] !== after.state.threads[threadId]) {
+            invokeListeners(cbs);
+          }
+        }
+      } else {
+        for (const [threadId, cbs] of [...this.threadListeners]) {
+          if (globalChanged || before.state.threads[threadId] !== after.state.threads[threadId]) {
+            invokeListeners(cbs);
           }
         }
       }
     }
 
     if (this.toolOutputListeners.size > 0 && (globalChanged || before.state.toolOutput !== after.state.toolOutput)) {
-      const entries = this.toolOutputListeners.size === 1 ? this.toolOutputListeners : [...this.toolOutputListeners];
-      for (const [threadId, cbs] of entries) {
-        if (globalChanged || before.state.toolOutput[threadId] !== after.state.toolOutput[threadId]) {
-          if (cbs.size === 1) {
-            for (const cb of cbs) cb();
-          } else {
-            for (const cb of [...cbs]) {
-              if (cbs.has(cb)) cb();
-            }
+      if (this.toolOutputListeners.size === 1) {
+        const only = this.toolOutputListeners.entries().next().value;
+        if (only !== undefined) {
+          const [threadId, cbs] = only;
+          if (globalChanged || before.state.toolOutput[threadId] !== after.state.toolOutput[threadId]) {
+            invokeListeners(cbs);
+          }
+        }
+      } else {
+        for (const [threadId, cbs] of [...this.toolOutputListeners]) {
+          if (globalChanged || before.state.toolOutput[threadId] !== after.state.toolOutput[threadId]) {
+            invokeListeners(cbs);
           }
         }
       }
@@ -295,13 +315,7 @@ export abstract class HostClientSnapshot extends HostClientState {
         before.state.botWork !== after.state.botWork ||
         before.state.proactiveStatus !== after.state.proactiveStatus)
     ) {
-      if (this.cardsListeners.size === 1) {
-        for (const cb of this.cardsListeners) cb();
-      } else {
-        for (const cb of [...this.cardsListeners]) {
-          if (this.cardsListeners.has(cb)) cb();
-        }
-      }
+      invokeListeners(this.cardsListeners);
     }
 
     // mesh-30: how long the listeners (React's store reads and the renders they trigger) took.
