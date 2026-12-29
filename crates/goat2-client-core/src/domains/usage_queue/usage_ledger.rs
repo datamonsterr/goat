@@ -495,6 +495,7 @@ fn parse_usage_limits(
         let Some(provider) = provider_raw.and_then(UsageProviderKind::parse_alias) else {
             continue;
         };
+        let suppress_aside = is_aside_row(obj);
         let gemini_only = is_antigravity_row(obj);
         let non_empty_str = |key: &str| {
             obj.get(key)
@@ -522,16 +523,19 @@ fn parse_usage_limits(
         let checked_at_epoch_ms = parse_optional_timestamp_ms(obj.get("checkedAt"))
             .or_else(|| parse_optional_timestamp_ms(obj.get("observedAtEpochMs")));
 
-        let windows: Vec<UsageLimitWindow> = obj
-            .get("windows")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|w| parse_limit_window(w, now_epoch_ms, checked_at_epoch_ms))
-                    .filter(|w| !gemini_only || is_gemini_window(w))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let windows: Vec<UsageLimitWindow> = if suppress_aside {
+            Vec::new()
+        } else {
+            obj.get("windows")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|w| parse_limit_window(w, now_epoch_ms, checked_at_epoch_ms))
+                        .filter(|w| !gemini_only || is_gemini_window(w))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
 
         let has_exhausted = windows
             .iter()
@@ -625,6 +629,25 @@ fn parse_usage_limits(
         });
     }
     accounts
+}
+
+/// Whether the row is an Aside reading. Aside usually runs models through external provider
+/// connections rather than its built-in subscription, so its built-in quota windows are never shown
+/// or treated as blocking (owner, 2026-12-29). Twin: `shownQuotaWindows` in
+/// `packages/goat2-client/src/shared/antigravityQuota.ts`.
+fn is_aside_row(row: &Map<String, Value>) -> bool {
+    let is = |key: &str| {
+        row.get(key).and_then(Value::as_str).map(|name| {
+            let trimmed = name.trim();
+            trimmed.eq_ignore_ascii_case("aside")
+                || trimmed.eq_ignore_ascii_case("aside_acp")
+                || trimmed.eq_ignore_ascii_case("aside-acp")
+        })
+    };
+    match (is("provider"), is("driver")) {
+        (None, None) => is("providerInstanceId") == Some(true),
+        (provider, driver) => provider == Some(true) || driver == Some(true),
+    }
 }
 
 /// Whether the row is an Antigravity reading. `gemini` and `google` name the same provider kind, but such
