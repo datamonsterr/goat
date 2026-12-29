@@ -490,10 +490,21 @@ fn oauth_redirect_uri_allows_native_schemes_and_rejects_lookalikes() {
             "expected redirect URI {rejected:?} to be rejected"
         );
     }
-    assert!(
-        !is_allowed_oauth_redirect_uri("goat2://oauth/callback\n"),
-        "expected redirect URI with control char to be rejected"
-    );
+    for raw_rejected in [
+        "goat2://oauth/callback\n",
+        " goat2://oauth/callback",
+        "goat2://oauth/callback ",
+        "goat2://@oauth/callback",
+        "goat2://:@oauth/callback",
+        "goat2://oauth:/callback",
+        "goat2://oauth/x/../callback",
+        "goat2://oauth/callback/.",
+    ] {
+        assert!(
+            !is_allowed_oauth_redirect_uri(raw_rejected),
+            "expected raw redirect URI {raw_rejected:?} to be rejected"
+        );
+    }
 }
 
 #[test]
@@ -559,8 +570,84 @@ fn oauth_callback_canonicalizes_benign_artifacts_and_emits_distinct_safe_reasons
             expected_state,
         ),
         (
+            "malformed_url",
+            &format!(" goat2://oauth/callback?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "malformed_url",
+            &format!("goat2://oauth/callback?state={expected_state}&handoff={secret_code} "),
+            expected_redirect,
+            expected_state,
+        ),
+        (
             "redirect_mismatch",
             &format!("goat2://oauth/callback/extra?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://oauth/callback/.?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://oauth/callback/./?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://oauth/callback/%2e?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://oauth/callback/%2E?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!(
+                "goat2://oauth/callback/extra/..?state={expected_state}&handoff={secret_code}"
+            ),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!(
+                "goat2://oauth/callback/extra/%2e%2e?state={expected_state}&handoff={secret_code}"
+            ),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://oauth/x/../callback?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://@oauth/callback?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://:@oauth/callback?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "redirect_mismatch",
+            &format!("goat2://oauth:/callback?state={expected_state}&handoff={secret_code}"),
             expected_redirect,
             expected_state,
         ),
@@ -599,6 +686,12 @@ fn oauth_callback_canonicalizes_benign_artifacts_and_emits_distinct_safe_reasons
         (
             "unexpected_fragment",
             &format!("goat2://oauth/callback/?state={expected_state}&handoff={secret_code}##"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "unexpected_fragment",
+            &format!("goat2://oauth/callback?state={expected_state}&handoff={secret_code}# "),
             expected_redirect,
             expected_state,
         ),

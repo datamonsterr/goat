@@ -703,10 +703,22 @@ fn verify_oauth_callback_canonicalizes_artifacts_and_preserves_safe_static_reaso
             expected_state,
         ),
         (
+            "invalid OAuth callback URL: redirect_mismatch",
+            format!("goat2://oauth/callback/.?state={expected_state}&handoff={secret_code}"),
+            expected_redirect,
+            expected_state,
+        ),
+        (
             "invalid OAuth callback URL: unexpected_fragment",
             format!(
                 "goat2://oauth/callback?state={expected_state}&handoff={secret_code}#{secret_frag}"
             ),
+            expected_redirect,
+            expected_state,
+        ),
+        (
+            "invalid OAuth callback URL: unexpected_fragment",
+            format!("goat2://oauth/callback?state={expected_state}&handoff={secret_code}# "),
             expected_redirect,
             expected_state,
         ),

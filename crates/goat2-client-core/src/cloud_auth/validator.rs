@@ -311,9 +311,59 @@ pub fn validate_account_id(account_id: &str) -> Result<(), CloudAuthError> {
     Ok(())
 }
 
+struct RawOAuthUri<'a> {
+    scheme: &'a str,
+    authority: &'a str,
+    path: &'a str,
+    query: Option<&'a str>,
+    fragment: Option<&'a str>,
+}
+
+/// Split raw custom-scheme URI components before WHATWG `Url::parse` normalization so dot-segment
+/// resolution (`/callback/.`, `/callback/extra/..`, `/x/../callback`), empty userinfo/port
+/// stripping (`@`, `:@`, `:`), and trailing-space trimming cannot bypass redirect validation.
+fn split_raw_oauth_uri(raw: &str) -> Option<RawOAuthUri<'_>> {
+    let (scheme, rest) = raw.split_once("://")?;
+    let (before_frag, fragment) = match rest.split_once('#') {
+        Some((head, frag)) => (head, Some(frag)),
+        None => (rest, None),
+    };
+    let (before_query, query) = match before_frag.split_once('?') {
+        Some((head, q)) => (head, Some(q)),
+        None => (before_frag, None),
+    };
+    let (authority, path) = match before_query.find('/') {
+        Some(idx) => (&before_query[..idx], &before_query[idx..]),
+        None => (before_query, ""),
+    };
+    Some(RawOAuthUri {
+        scheme,
+        authority,
+        path,
+        query,
+        fragment,
+    })
+}
+
 /// Strictly validate an OAuth redirect URI against the GOAT mobile custom-scheme allowlist.
 pub fn is_allowed_oauth_redirect_uri(uri: &str) -> bool {
-    if uri.is_empty() || has_control_char(uri) {
+    if uri.is_empty() || uri.trim() != uri || has_control_char(uri) {
+        return false;
+    }
+    let Some(raw) = split_raw_oauth_uri(uri) else {
+        return false;
+    };
+    if !ALLOWED_OAUTH_SCHEMES
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(raw.scheme))
+    {
+        return false;
+    }
+    if !raw.authority.eq_ignore_ascii_case(OAUTH_CALLBACK_HOST)
+        || raw.path != OAUTH_CALLBACK_PATH
+        || raw.query.is_some()
+        || raw.fragment.is_some()
+    {
         return false;
     }
     let Ok(parsed) = Url::parse(uri) else {
@@ -346,7 +396,7 @@ pub fn is_allowed_oauth_redirect_uri(uri: &str) -> bool {
 /// - a bare empty trailing fragment `#` (`parsed.fragment() == Some("")`), while rejecting any
 ///   non-empty fragment fail-closed; and
 /// - an exact trailing slash `/callback/` when `expected.path() == "/callback"`, while rejecting
-///   any extra path segments fail-closed.
+///   any extra or dot-segment path components fail-closed before URL normalization.
 pub fn validate_oauth_callback(
     callback_url: &str,
     expected_redirect_uri: &str,
@@ -360,7 +410,10 @@ pub fn validate_oauth_callback(
             OAuthCallbackErrorCode::InvalidSessionParams,
         ));
     }
-    if callback_url.is_empty() || has_control_char(callback_url) {
+    if callback_url.is_empty()
+        || callback_url.trim_start() != callback_url
+        || has_control_char(callback_url)
+    {
         return Err(CloudAuthError::invalid_callback(
             OAuthCallbackErrorCode::MalformedUrl,
         ));
@@ -370,15 +423,31 @@ pub fn validate_oauth_callback(
     let expected = Url::parse(expected_redirect_uri).map_err(|_| {
         CloudAuthError::invalid_callback(OAuthCallbackErrorCode::InvalidSessionParams)
     })?;
+    let raw = split_raw_oauth_uri(callback_url).ok_or_else(|| {
+        CloudAuthError::invalid_callback(OAuthCallbackErrorCode::RedirectMismatch)
+    })?;
+    if raw.fragment.is_none() && callback_url.trim_end() != callback_url {
+        return Err(CloudAuthError::invalid_callback(
+            OAuthCallbackErrorCode::MalformedUrl,
+        ));
+    }
 
-    let path_matches = parsed.path() == expected.path()
+    let raw_path_matches = raw.path == expected.path()
+        || (expected.path() == OAUTH_CALLBACK_PATH
+            && raw.path == OAUTH_CALLBACK_PATH_TRAILING_SLASH);
+    let parsed_path_matches = parsed.path() == expected.path()
         || (expected.path() == OAUTH_CALLBACK_PATH
             && parsed.path() == OAUTH_CALLBACK_PATH_TRAILING_SLASH);
 
-    if !parsed.scheme().eq_ignore_ascii_case(expected.scheme())
+    if !raw.scheme.eq_ignore_ascii_case(expected.scheme())
+        || !parsed.scheme().eq_ignore_ascii_case(expected.scheme())
+        || !expected
+            .host_str()
+            .is_some_and(|host| raw.authority.eq_ignore_ascii_case(host))
         || parsed.host_str().map(str::to_ascii_lowercase)
             != expected.host_str().map(str::to_ascii_lowercase)
-        || !path_matches
+        || !raw_path_matches
+        || !parsed_path_matches
         || !parsed.username().is_empty()
         || parsed.password().is_some()
         || parsed.port().is_some()
@@ -388,7 +457,9 @@ pub fn validate_oauth_callback(
         ));
     }
 
-    if parsed.fragment().is_some_and(|frag| !frag.is_empty()) {
+    if raw.fragment.is_some_and(|frag| !frag.is_empty())
+        || parsed.fragment().is_some_and(|frag| !frag.is_empty())
+    {
         return Err(CloudAuthError::invalid_callback(
             OAuthCallbackErrorCode::UnexpectedFragment,
         ));
