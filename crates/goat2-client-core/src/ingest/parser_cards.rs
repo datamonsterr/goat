@@ -432,9 +432,10 @@ pub fn infer_provider_driver_from_model(model: &str) -> Option<&'static str> {
 }
 
 /// Resolves the best display/icon provider driver for a card when a remote machine's provider
-/// instance is not in the local catalog: explicit `engineRef.driver` > `providerInstanceId` prefix
-/// > `model` inference. Retired providers (`cursor*`, `gemini-cli*`, `acpRegistry_gemini*`) short-
-/// circuit to `None` so native clients never leak a retired slot to an active brand glyph.
+/// instance is not in the local catalog (precedence: explicit `engineRef.driver`, then
+/// `providerInstanceId` prefix, then `model` inference). Retired providers (`cursor*`,
+/// `gemini-cli*`, `acpRegistry_gemini*`) short-circuit to `None` so native clients never leak a
+/// retired slot to an active brand glyph.
 pub fn resolve_display_provider_driver(
     engine_driver: Option<&str>,
     provider_instance_id: Option<&str>,
