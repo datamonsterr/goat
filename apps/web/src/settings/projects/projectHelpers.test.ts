@@ -5,6 +5,8 @@ it("aligns inferProjectTitleFromPath with @goat2/client/project-paths while keep
   expect(inferProjectTitleFromPath("/Users/alex/Developer/goat/")).toBe("goat");
   expect(inferProjectTitleFromPath("C:\\Users\\alex\\Projects\\dashboard\\")).toBe("dashboard");
   expect(inferProjectTitleFromPath("\\\\server\\share\\repo\\")).toBe("repo");
+  expect(inferProjectTitleFromPath("\\\\srv\\share")).toBe("\\\\srv\\share");
+  expect(inferProjectTitleFromPath("C:\\")).toBe("C:\\");
   expect(inferProjectTitleFromPath("/home/a\\b")).toBe("a\\b");
   expect(inferProjectTitleFromPath("")).toBe("");
   expect(inferProjectTitleFromPath("/")).toBe("");
